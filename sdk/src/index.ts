@@ -20,6 +20,7 @@ export { buildMerkleTree, leafHash, hashPair, verifyProof, isAddressInTree } fro
 
 // ─── Contract client ─────────────────────────────────────────────────────────
 export { createAirdropClient } from "./client.js";
+export type { AirdropClient } from "./client.js";
 
 // ─── Fetch utility ───────────────────────────────────────────────────────────
 export { fetchMerkleTree, validateMerkleTreeFile } from "./fetch.js";
@@ -32,10 +33,11 @@ export type {
   MerkleTreeFile,
   NetworkConfig,
   ClaimResult,
+  SimulateClaimResult,
   InitEvent,
   ClaimedEvent,
   ReclaimedEvent,
   PausedEvent,
   AirdropEvent,
 } from "./types.js";
-export { NETWORKS, AirdropError, AirdropContractError, RpcError } from "./types.js";
+export { NETWORKS, AirdropError, AirdropContractError, RpcError, formatAmount } from "./types.js";
