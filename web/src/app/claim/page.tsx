@@ -143,6 +143,19 @@ export default function ClaimPage() {
   const [isFetching, setIsFetching] = useState(false);
   const [fetchError, setFetchError] = useState("");
 
+  // Debounce timer ref — prevents rapid re-fetches on double-click
+  const fetchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Clear any pending debounce timer when the component unmounts
+  useEffect(() => {
+    return () => {
+      if (fetchDebounceRef.current) {
+        clearTimeout(fetchDebounceRef.current);
+        fetchDebounceRef.current = null;
+      }
+    };
+  }, []);
+
   // Paste fallback
   const [proofJson, setProofJson] = useState("");
 
@@ -223,10 +236,7 @@ export default function ClaimPage() {
     try {
       const connected = await isConnected();
       if (!connected) {
-        setWalletError(
-          "Freighter wallet is not installed. " +
-            "Install it from https://freighter.app and refresh the page."
-        );
+        setWalletError("Freighter wallet is not installed.");
         return;
       }
       const publicKey = await getPublicKey();
@@ -237,10 +247,36 @@ export default function ClaimPage() {
     }
   }
 
+  // ─── Disconnect Wallet ──────────────────────────────────────────────────────
+
+  function handleDisconnectWallet() {
+    setWalletConnected(false);
+    setWalletAddress("");
+    setWalletError("");
+    // Reset claim state so the page returns to its initial, idle state.
+    setStatus("idle");
+    setMessage("");
+    setTreeData(null);
+    setFetchError("");
+    setIsFetching(false);
+  }
+
   // ─── Fetch tree from URL ────────────────────────────────────────────────────
 
   async function handleFetchTree() {
     if (!treeUrl.trim()) return;
+    // Debounce: reset the timer on every click so rapid double-clicks collapse
+    // into a single fetch after 300ms of inactivity.
+    if (fetchDebounceRef.current) {
+      clearTimeout(fetchDebounceRef.current);
+    }
+    fetchDebounceRef.current = setTimeout(() => {
+      fetchDebounceRef.current = null;
+      void runFetchTree();
+    }, 300);
+  }
+
+  async function runFetchTree() {
     setIsFetching(true);
     setFetchError("");
     setTreeData(null);
@@ -440,6 +476,9 @@ export default function ClaimPage() {
       });
       const result = await client.submitSignedTransaction(signedXdr, proof);
       setTxHash(result.txHash);
+      // Build a SEP-7 tx URI so users can share or rebroadcast the signed tx
+      setSep7Uri(`web+stellar:tx?xdr=${encodeURIComponent(signedXdr)}`);
+      setCopyState("idle");
       setStatus("success");
       setMessage(`Successfully claimed ${result.amount.toString()} tokens!`);
 
@@ -496,7 +535,25 @@ export default function ClaimPage() {
       {/* ── Inject pure-CSS spinner keyframes ── */}
       <style>{spinnerStyles}</style>
 
-      <h1 style={{ fontSize: 28, fontWeight: 700, marginBottom: 8 }}>Check &amp; Claim</h1>
+      <h1
+        style={{
+          fontSize: 28,
+          fontWeight: 700,
+          marginBottom: 8,
+          display: "flex",
+          alignItems: "center",
+          gap: 10,
+          flexWrap: "wrap",
+        }}
+      >
+        Check &amp; Claim{" "}
+        <span
+          className={`network-badge network-badge--${network}`}
+          data-testid="network-badge"
+        >
+          {network}
+        </span>
+      </h1>
       <p style={{ color: "#888", marginBottom: totalDeposited !== null ? 16 : 32 }}>
         Connect your Freighter wallet to check eligibility and claim your tokens.
       </p>
@@ -609,6 +666,57 @@ export default function ClaimPage() {
         </div>
       )}
 
+      {/* ── Progress bar (totalDeposited / totalClaimed) ── */}
+      {totalDeposited !== null && totalDeposited > 0n && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="progress-bar-section"
+          style={{
+            marginBottom: 20,
+            padding: "14px 18px",
+            borderRadius: 8,
+            background: "#111",
+            border: "1px solid #333",
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, color: "#aaa", marginBottom: 6 }}>
+            <span>Airdrop Progress</span>
+            <span>
+              {totalClaimed !== null
+                ? `${totalClaimed.toString()} / ${totalDeposited.toString()} claimed`
+                : `${totalDeposited.toString()} total`}
+            </span>
+          </div>
+          <div
+            role="progressbar"
+            aria-label="Airdrop claim progress"
+            aria-valuenow={totalClaimed !== null ? Number(totalClaimed) : 0}
+            aria-valuemin={0}
+            aria-valuemax={Number(totalDeposited)}
+            style={{
+              height: 8,
+              borderRadius: 4,
+              background: "#333",
+              overflow: "hidden",
+            }}
+          >
+            <div
+              style={{
+                height: "100%",
+                borderRadius: 4,
+                background: "#4caf50",
+                width:
+                  totalClaimed !== null && totalDeposited > 0n
+                    ? `${Math.min(100, Number((totalClaimed * 100n) / totalDeposited))}%`
+                    : "0%",
+                transition: "width 0.4s ease",
+              }}
+            />
+          </div>
+        </div>
+      )}
+
       {/* ── #78: Full-page loading overlay while expiration is being fetched ── */}
       {expirationLoading && (
         <div
@@ -656,7 +764,22 @@ export default function ClaimPage() {
                   fontSize: 13,
                 }}
               >
-                {walletError}
+                {walletError.includes("not installed") ? (
+                  <>
+                    Freighter is not installed.{" "}
+                    <a
+                      href="https://freighter.app"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      style={{ color: "#ff6b6b", textDecoration: "underline" }}
+                    >
+                      Install Freighter
+                    </a>{" "}
+                    and refresh the page.
+                  </>
+                ) : (
+                  walletError
+                )}
               </div>
             )}
           </div>
@@ -676,6 +799,23 @@ export default function ClaimPage() {
             }}
           >
             ✓ Wallet connected: {walletAddress}
+            <button
+              onClick={handleDisconnectWallet}
+              style={{
+                marginLeft: 12,
+                padding: "4px 10px",
+                background: "#ff6b6b",
+                color: "#fff",
+                fontWeight: 700,
+                fontSize: 12,
+                border: "none",
+                borderRadius: 6,
+                cursor: "pointer",
+              }}
+              aria-label="Disconnect wallet"
+            >
+              Disconnect
+            </button>
           </div>
         )}
 
@@ -838,7 +978,7 @@ export default function ClaimPage() {
         </button>
 
         {/* ── Status message ── */}
-        {status !== "idle" && message && (
+        {status !== "idle" && status !== "success" && message && (
           <div
             role="status"
             aria-live="polite"
