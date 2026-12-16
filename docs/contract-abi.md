@@ -23,6 +23,8 @@ smart contract.
   - [token](#token)
   - [admin](#admin)
   - [total\_deposited](#total_deposited)
+  - [total\_claimed](#total_claimed)
+  - [claimed\_count](#claimed_count)
   - [expiration](#expiration)
 - [Events](#events)
 - [Error Codes](#error-codes)
@@ -196,6 +198,37 @@ Return total tokens deposited at initialisation.
 | _(none)_  | —    | —           |
 
 **Returns:** `i128` — `0` if not yet initialised.
+
+---
+
+### `total_claimed`
+
+Return the sum of all tokens transferred via successful claims. Starts at 0
+and grows by the claimed amount with each successful `claim`, `claim_for`,
+or `batch_claim` entry. This counts token amounts, not claimants — for the
+number of addresses that have claimed, see [`claimed_count`](#claimed_count).
+
+| Parameter | Type | Description |
+| --------- | ---- | ----------- |
+| _(none)_  | —    | —           |
+
+**Returns:** `i128` — `0` before any claim.
+
+---
+
+### `claimed_count`
+
+Return the number of successful claims so far — i.e. how many unique
+addresses have claimed. This counts claimants, not token amounts — for the
+sum of tokens distributed, see [`total_claimed`](#total_claimed). For
+example, two claims of 40 and 60 tokens give `claimed_count() == 2` and
+`total_claimed() == 100`.
+
+| Parameter | Type | Description |
+| --------- | ---- | ----------- |
+| _(none)_  | —    | —           |
+
+**Returns:** `u32` — `0` before any claim.
 
 ---
 
