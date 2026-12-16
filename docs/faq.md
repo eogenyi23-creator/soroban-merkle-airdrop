@@ -177,6 +177,25 @@ transfer from a zero-balance account.
 
 ---
 
+### What is the difference between `claimed_count` and `total_claimed`?
+
+These two read-only functions sound alike but measure different things:
+
+| Function | Returns | Meaning |
+|---|---|---|
+| `claimed_count()` | `u32` | Number of successful claims so far — i.e. how many unique addresses have claimed. |
+| `total_claimed()` | `i128` | Sum of all token amounts transferred via successful claims (`claim`, `claim_for`, and `batch_claim` entries). |
+
+For example, if two recipients claim 40 and 60 tokens respectively, then
+`claimed_count() == 2` (two addresses) while `total_claimed() == 100`
+(40 + 60 tokens). Use `claimed_count` to track participation and
+`total_claimed` to track how much of the airdrop supply has been distributed.
+See also the [`claimed_count`](contract-abi.md#claimed_count) and
+[`total_claimed`](contract-abi.md#total_claimed) entries in the contract ABI
+reference.
+
+---
+
 ## Proof Generation & Verification
 
 ### How do I verify my proof off-chain?
