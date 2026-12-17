@@ -1,4 +1,13 @@
 name: PR Size Label
+# Automatically applies a size/XS – size/XL label to every pull request based
+# on total lines changed (additions + deletions).
+#
+# Thresholds:
+#   XS  ≤ 10 lines
+#   S   ≤ 50 lines
+#   M   ≤ 150 lines
+#   L   ≤ 500 lines
+#   XL  > 500 lines
 
 on:
   pull_request:
