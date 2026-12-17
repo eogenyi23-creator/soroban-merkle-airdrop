@@ -48,7 +48,7 @@ export type AirdropClient = ReturnType<typeof createAirdropClient>;
  *
  * @param config - Network configuration and contract address. Use {@link NETWORKS}
  *   for well-known testnet/mainnet presets.
- * @returns An object with methods for querying contract state and submitting claims.
+ * @returns An {@link AirdropClient} object with methods for querying contract state and submitting claims.
  *
  * @example
  * ```ts
