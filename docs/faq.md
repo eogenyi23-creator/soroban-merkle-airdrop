@@ -177,6 +177,60 @@ transfer from a zero-balance account.
 
 ---
 
+## Batch claiming
+
+### Can I claim for multiple addresses at once?
+
+Yes. Use the `batch_claim` contract function. It accepts two parallel vectors:
+
+- `entries` — a list of `{ claimant, amount }` pairs, one per recipient.
+- `proofs` — the Merkle proof for each corresponding entry, in the same order.
+
+Every claimant in the batch must authorise the transaction, exactly as they
+would for a regular `claim`. An empty batch is a no-op — the call succeeds and
+no tokens move.
+
+```bash
+stellar contract invoke \
+  --network testnet \
+  --source operator \
+  --id <CONTRACT_ID> \
+  -- batch_claim \
+  --entries '[{"claimant":"GABC...","amount":1000},{"claimant":"GDEF...","amount":500}]' \
+  --proofs '[["<HASH_1A>","<HASH_1B>"],["<HASH_2A>","<HASH_2B>"]]'
+```
+
+> **Note:** SDK and CLI batch-claim support is not yet built in. Use the
+> Stellar CLI or Soroban RPC directly until dedicated tooling is available.
+
+---
+
+### What happens if one entry in a batch fails?
+
+`batch_claim` is fully transactional — all or nothing. If any single entry
+fails for any reason (bad proof, wrong amount, already claimed, airdrop
+paused), the **entire batch is rolled back** and no tokens are transferred to
+any recipient. This prevents partially paid batches where some claimants
+receive tokens and others do not.
+
+The error from the failing entry is surfaced as the transaction result, so you
+can identify which entry caused the failure and correct it before resubmitting.
+
+---
+
+### How large can a batch be?
+
+Soroban transaction size limits impose a practical ceiling. The recommended
+maximum is **≤ 100 entries per batch**; beyond that you risk hitting instruction
+or data limits and the transaction will fail as a whole.
+
+Split larger distributions into multiple `batch_claim` calls, each staying
+within that limit. The exact limits depend on the Soroban network configuration
+and may change, so always test on testnet with your target batch size before
+submitting on mainnet.
+
+---
+
 ## Proof Generation & Verification
 
 ### How do I verify my proof off-chain?

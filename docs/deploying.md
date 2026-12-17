@@ -324,6 +324,71 @@ The old admin must authorise this call. After it succeeds, only the new admin ca
 
 ---
 
+## State archival and TTL management
+
+Soroban contracts run on a ledger where every piece of stored data has a finite lifetime. Understanding how that works prevents silent failures during a live airdrop.
+
+### What state archival is
+
+Soroban stores contract data as individual ledger entries, and each entry carries a **TTL (time-to-live)** measured in ledgers. When an entry's TTL counts down to zero, the entry is **archived**: it disappears from the active ledger state and the contract behaves as if it does not exist. No error is surfaced to callers — claims simply stop working.
+
+TTL counts down in ledger sequences, not wall-clock time, though the two track closely. On Stellar mainnet one ledger closes approximately every 5 seconds, so ledger-based durations map predictably to calendar time.
+
+### Default TTL (~2 years)
+
+The contract uses a default TTL of **12,614,400 ledgers** for both instance storage and per-claimant `Claimed` entries. At ~5 seconds per ledger this is approximately **2 years** from the last time the entry was refreshed.
+
+You can override both values at `initialize` time:
+
+```bash
+stellar contract invoke \
+  --network <testnet|mainnet> \
+  --source deployer \
+  --id "$CONTRACT_ID" \
+  -- initialize \
+  --admin <ADMIN_ADDRESS> \
+  --token <TOKEN_ADDRESS> \
+  --merkle_root <ROOT> \
+  --total_amount <TOTAL> \
+  --expiration <EXPIRATION_TIMESTAMP> \
+  --instance_ttl <LEDGERS> \
+  --claimed_ttl <LEDGERS>
+```
+
+For a multi-year airdrop, set both values higher than the default at deploy time rather than relying on manual restores later.
+
+### Automatic TTL refresh on queries
+
+Every read query — `is_claimed`, `merkle_root`, `is_active`, `expiration`, and similar — extends the **instance TTL** back to its configured maximum. As long as users are actively querying the contract, archival of the instance entry is unlikely. No special maintenance transaction is required during normal operation.
+
+### Recovering an archived contract
+
+If the contract is archived, all claims stop working silently — the contract appears not to exist on-chain. Call `restore()` to recover it. No admin auth is required; anyone can call it:
+
+```bash
+stellar contract invoke \
+  --network <testnet|mainnet> \
+  --source anyone \
+  --id "$CONTRACT_ID" \
+  -- restore
+```
+
+`restore()` bumps the instance TTL back to the configured `instance_ttl` value. After it completes, the contract resumes normal operation and existing claims are unaffected.
+
+### Per-claimant `Claimed` entries and double-claim risk
+
+Each successful claim writes a persistent `Claimed(address)` ledger entry with its own TTL (controlled by `--claimed_ttl`). If this entry is archived, `is_claimed()` returns `false` for that address — which would allow the same address to claim a second time.
+
+The contract mitigates this automatically: every `is_claimed` query refreshes the `Claimed` entry TTL for that address. For the vast majority of airdrops this is sufficient. For long-running airdrops that extend beyond the configured TTL window (default ~2 years), monitor `Claimed` entries and restore them if needed to prevent double-claims.
+
+### Monitoring and production recommendations
+
+- Monitor the instance TTL via [Stellar Expert](https://stellar.expert) and call `restore()` before it reaches zero.
+- Set a longer `--instance_ttl` (and `--claimed_ttl`) at deploy time for multi-year airdrops rather than relying on reactive restores.
+- After the airdrop ends and `reclaim()` has been called, state archival is no longer a concern — there is nothing left to protect.
+
+---
+
 ## Troubleshooting
 
 **`AlreadyInitialized` error on `initialize`**
