@@ -49,7 +49,8 @@ soroban-merkle-airdrop/
 │       │   ├── generate.ts     # Build tree from CSV → JSON
 │       │   ├── claim.ts        # Submit claim transaction
 │       │   ├── status.ts       # Query contract status
-│       │   └── deploy.ts       # Deploy guidance
+│       │   ├── deploy.ts       # Deploy guidance
+│       │   └── completion.ts   # Shell completion script generation
 │       └── index.ts
 ├── web/                        # Next.js claim frontend
 │   └── src/app/
@@ -133,10 +134,23 @@ Commands:
   claim      Submit claim transaction for an address
   status     Query on-chain contract status
   deploy     Deployment guide (uses Stellar CLI)
+  completion Output shell completion script (bash or zsh)
 
 Global options:
   -n, --network <network>      testnet | mainnet  [default: testnet]
   --contract-id <id>           Airdrop contract address
+```
+
+### Shell completion
+
+After installing the CLI, enable tab completion for its commands and flags:
+
+```bash
+# bash (e.g. in ~/.bashrc)
+source <(merkle-airdrop completion --shell bash)
+
+# zsh (e.g. in ~/.zshrc)
+eval "$(merkle-airdrop completion --shell zsh)"
 ```
 
 ## How the Merkle Proof Works
