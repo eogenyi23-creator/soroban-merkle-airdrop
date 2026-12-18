@@ -1,0 +1,21 @@
+# Code ownership for soroban-merkle-airdrop.
+#
+# Each group below assigns reviewers for one part of the monorepo. Keep the
+# entries in most-specific-first order; GitHub applies the last matching
+# pattern, so directory-scoped patterns are listed before broader ones.
+
+# Soroban smart contract (Rust): storage layout, Merkle verification, claim and
+# reclaim logic, and the contract test suite in contracts/airdrop.
+/contracts/ @eogenyi23-creator
+
+# TypeScript SDK: Merkle tree building and proof verification, contract RPC
+# client, and shared types. Changes here must stay byte-compatible with the
+# Rust contract's hashing.
+/sdk/ @eogenyi23-creator
+
+# Claim frontend (Next.js): eligibility checks and claim flow in web/src.
+/web/ @eogenyi23-creator
+
+# CI and deployment pipelines: contracts build/test jobs and manual deploy
+# workflows run on every push and release candidate.
+/.github/ @eogenyi23-creator
