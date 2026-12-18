@@ -1,0 +1,32 @@
+name: Stale Issues and PRs
+
+on:
+  schedule:
+    - cron: "0 0 * * 0" # Weekly on Sunday at midnight UTC
+  workflow_dispatch: # Allow manual trigger
+
+jobs:
+  stale:
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      pull-requests: write
+
+    steps:
+      - uses: actions/stale@v9
+        with:
+          days-before-stale: 90
+          days-before-close: 14
+          stale-issue-message: >
+            This issue has been inactive for 90 days. It will be closed in
+            14 days unless there is new activity. If this is still relevant,
+            please leave a comment or update the issue.
+          stale-pr-message: >
+            This PR has been inactive for 90 days. It will be closed in
+            14 days unless there is new activity. If this is still relevant,
+            please rebase, leave a comment, or push an update.
+          stale-issue-label: "stale"
+          stale-pr-label: "stale"
+          exempt-issue-labels: "good first issue,help wanted,pinned"
+          exempt-pr-labels: "pinned"
+          remove-stale-when-updated: true
