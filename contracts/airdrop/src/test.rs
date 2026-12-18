@@ -2390,6 +2390,13 @@ fn test_reclaim_zero_balance_after_all_claimed() {
         ),
         "reclaim() must emit ('reclaimed', admin) with (balance=0, expiration) even when nothing is transferred"
     );
+
+    // Admin balance must be unchanged — no transfer happened.
+    let admin_balance_after = TokenClient::new(&env, &token).balance(&admin);
+    assert_eq!(
+        admin_balance_after, admin_balance_before,
+        "admin balance must be unchanged when reclaiming a zero-balance contract"
+    );
 }
 
 // ─── Issue #463: Reclaim after partial claims ────────────────────────────────

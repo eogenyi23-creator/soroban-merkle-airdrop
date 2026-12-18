@@ -16,6 +16,8 @@ export interface StatusOptions {
   treeUrl?: string;
   /** When true, output structured JSON instead of coloured text. */
   json?: boolean;
+  /** Output format: "text" (default), "json", or "table" (Markdown). */
+  format?: string;
 }
 
 export interface StatusGlobalOptions {
@@ -35,15 +37,21 @@ export async function runStatusAction(
 ): Promise<void> {
   const network = globalOpts.network ?? "testnet";
   const contractId = globalOpts.contractId ?? process.env.AIRDROP_CONTRACT_ID;
-  const jsonMode = opts.json ?? false;
+
+  // Resolve effective output format.
+  // --json is a legacy shortcut that maps to format "json".
+  const format = opts.json ? "json" : (opts.format ?? "text").toLowerCase();
+
+  const jsonMode = format === "json";
+  const tableMode = format === "table";
 
   if (!contractId) {
     console.error(chalk.red("Error: --contract-id or AIRDROP_CONTRACT_ID required"));
     process.exit(1);
   }
 
-  // In JSON mode we suppress the spinner so stdout stays clean.
-  const spinner = jsonMode
+  // In JSON / table mode suppress the spinner so stdout stays clean.
+  const spinner = (jsonMode || tableMode)
     ? { start: () => spinner, succeed: () => {}, fail: (msg: string) => { console.error(msg); }, text: "" }
     : ora(`Querying contract on ${chalk.cyan(network)}...`).start();
 
@@ -111,6 +119,33 @@ export async function runStatusAction(
         if (inTree !== undefined) output["inTree"] = inTree;
       }
       console.log(JSON.stringify(output));
+      return;
+    }
+
+    // ── Markdown table output (Issue #571) ───────────────────────────────
+    if (tableMode) {
+      // Format expiration for the table cell.
+      let expirationCell: string;
+      if (exp === null) {
+        expirationCell = "not set";
+      } else {
+        const expMs = Number(exp) * 1000;
+        const expDate = new Date(expMs).toUTCString();
+        expirationCell = Date.now() > expMs ? `${expDate} (EXPIRED)` : expDate;
+      }
+
+      console.log("| Field | Value |");
+      console.log("|-------|-------|");
+      console.log(`| Contract | ${contractId} |`);
+      console.log(`| Network | ${network} |`);
+      console.log(`| Active | ${active ? "yes" : "no"} |`);
+      console.log(`| Root | ${root ?? "not initialized"} |`);
+      console.log(`| Deposited | ${total.toString()} |`);
+      console.log(`| Expiration | ${expirationCell} |`);
+      if (opts.address !== undefined) {
+        console.log(`| Address | ${opts.address} |`);
+        console.log(`| Claimed | ${claimed ? "yes" : "no"} |`);
+      }
       return;
     }
 

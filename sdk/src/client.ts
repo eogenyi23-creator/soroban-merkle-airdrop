@@ -160,31 +160,17 @@ export function createAirdropClient(config: NetworkConfig) {
    * `batch_claim` entry. Use it alongside {@link totalDeposited} to
    * calculate a progress ratio for dashboards.
    *
-   * @returns Total claimed amount in base units (stroops for XLM-based tokens).
-   *
-   * @example
-   * ```ts
-   * const claimed = await client.totalClaimed();
-   * const total = await client.totalDeposited();
-   * const pct = Number(claimed * 100n / total);
-   * console.log(`${pct}% of tokens claimed`);
-   * ```
-   */
-  async function totalClaimed(): Promise<bigint> {
-    const result = await simulateRead(contractInst.call("total_claimed"));
-    return BigInt(scValToNative(result) as number);
-  }
-
-  /**
-   * Fetch the total tokens claimed so far from the airdrop contract.
-   *
    * @returns Total claimed amount in base units, or `null` if the contract
    *   has not been initialised or does not expose this value.
    *
    * @example
    * ```ts
    * const claimed = await client.totalClaimed();
-   * console.log("Total claimed:", claimed?.toString());
+   * const total = await client.totalDeposited();
+   * if (claimed !== null) {
+   *   const pct = Number(claimed * 100n / total);
+   *   console.log(`${pct}% of tokens claimed`);
+   * }
    * ```
    */
   async function totalClaimed(): Promise<bigint | null> {
@@ -197,22 +183,6 @@ export function createAirdropClient(config: NetworkConfig) {
       // Contract may not expose total_claimed; treat as best-effort.
       return null;
     }
-  }
-
-  /**
-   * Fetch the total tokens claimed so far from the airdrop contract.
-   *
-   * @returns Total claimed amount in base units.
-   *
-   * @example
-   * ```ts
-   * const claimed = await client.totalClaimed();
-   * console.log("Claimed so far:", claimed.toString());
-   * ```
-   */
-  async function totalClaimed(): Promise<bigint> {
-    const result = await simulateRead(contractInst.call("total_claimed"));
-    return BigInt(scValToNative(result) as number);
   }
 
   /**
@@ -762,6 +732,111 @@ export function createAirdropClient(config: NetworkConfig) {
     return new Promise((r) => setTimeout(r, ms));
   }
 
+  /**
+   * Retry an async operation up to `maxRetries` times with exponential back-off.
+   * Network hiccups and transient RPC errors are retried; contract errors bubble immediately.
+   *
+   * @internal
+   */
+  async function withRetry<T>(fn: () => Promise<T>): Promise<T> {
+    let lastErr: unknown;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        return await fn();
+      } catch (err) {
+        lastErr = err;
+        if (attempt < maxRetries) {
+          await sleep(defaultBackoffMs * 2 ** attempt);
+        }
+      }
+    }
+    throw lastErr;
+  }
+
+  /**
+   * Submit a batch of claim proofs in a single transaction using the contract's
+   * `batch_claim` entry-point.
+   *
+   * @param entries - Array of {@link ClaimProof} objects to claim on behalf of.
+   * @param operatorSecretKey - Stellar secret key of the operator paying the fee.
+   * @returns An object with `success: true`, `txHash`, and `count` on success.
+   * @throws {@link AirdropContractError} if the contract rejects any entry.
+   * @throws {@link RpcError} for network failures or polling timeouts.
+   *
+   * @example
+   * ```ts
+   * const result = await client.batchClaim(proofs, operatorSecret);
+   * console.log(`Claimed ${result.count} entries in ${result.txHash}`);
+   * ```
+   */
+  async function batchClaim(
+    entries: ClaimProof[],
+    operatorSecretKey: string
+  ): Promise<{ success: boolean; txHash: string; count: number }> {
+    const operatorKeypair = Keypair.fromSecret(operatorSecretKey);
+    const sourceAccount = await server.getAccount(operatorKeypair.publicKey());
+
+    const entriesScVal = xdr.ScVal.scvVec(
+      entries.map((entry) => {
+        const proofScVal = xdr.ScVal.scvVec(
+          entry.proof.map((h) => xdr.ScVal.scvBytes(Buffer.from(h, "hex")))
+        );
+        return xdr.ScVal.scvVec([
+          new Address(entry.address).toScVal(),
+          nativeToScVal(entry.amount, { type: "i128" }),
+          proofScVal,
+        ]);
+      })
+    );
+
+    const tx = new TransactionBuilder(sourceAccount, {
+      fee: BASE_FEE,
+      networkPassphrase: config.networkPassphrase,
+    })
+      .addOperation(contractInst.call("batch_claim", entriesScVal))
+      .setTimeout(30)
+      .build();
+
+    const simResult = await withRetry(() => server.simulateTransaction(tx));
+    if (rpc.Api.isSimulationError(simResult)) {
+      const contractCode = parseContractErrorCode(simResult.error);
+      if (contractCode !== null) {
+        throw new AirdropContractError(contractCode);
+      }
+      throw new RpcError(`Simulation failed: ${simResult.error}`);
+    }
+
+    const preparedTx = rpc.assembleTransaction(tx, simResult).build();
+    preparedTx.sign(operatorKeypair);
+
+    const sendResult = await withRetry(() => server.sendTransaction(preparedTx));
+    if (sendResult.status === "ERROR") {
+      throw new RpcError(
+        `Transaction submission failed`,
+        sendResult.errorResult?.toXDR("base64")
+      );
+    }
+
+    const txHash = sendResult.hash;
+    const deadline = Date.now() + pollTimeoutMs;
+    // eslint-disable-next-line no-constant-condition
+    while (true) {
+      await sleep(2000);
+      if (Date.now() >= deadline) {
+        throw new RpcError(
+          `Transaction confirmation timeout after ${pollTimeoutMs}ms: ${txHash}`
+        );
+      }
+      const poll = await server.getTransaction(txHash);
+      if (poll.status === "SUCCESS") {
+        return { success: true, txHash, count: entries.length };
+      }
+      if (poll.status === "FAILED") {
+        throw new RpcError(`Transaction failed on-chain: ${txHash}`);
+      }
+    }
+  }
+
   return {
     isClaimed,
     isActive,
@@ -774,24 +849,12 @@ export function createAirdropClient(config: NetworkConfig) {
     claimedCount,
     claim,
     claimFor,
+    batchClaim,
     buildClaimTransaction,
     submitSignedTransaction,
     verifyClaimProof,
   };
 }
-
-/**
- * Named type of the client object returned by {@link createAirdropClient}.
- *
- * Use it to type SDK consumers' own code — storing the client in a variable,
- * passing it to functions, or returning it from a factory — without depending
- * on the inferred anonymous object type:
- *
- * ```ts
- * const client: AirdropClient = createAirdropClient(config);
- * ```
- */
-export type AirdropClient = ReturnType<typeof createAirdropClient>;
 
 /**
  * Parse a numeric contract error code from a Soroban simulation error string.

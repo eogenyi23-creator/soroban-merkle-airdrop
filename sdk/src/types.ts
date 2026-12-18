@@ -72,15 +72,6 @@ export interface MerkleTreeResult {
 // ─── Network configuration ───────────────────────────────────────────────────
 
 /**
- * Identifies a Stellar network with a known preset in {@link NETWORKS}.
- *
- * - `testnet`   — public Soroban test network.
- * - `mainnet`   — Stellar public network.
- * - `futurenet` — pre-production network for upcoming protocol features.
- */
-export type Network = "testnet" | "mainnet" | "futurenet";
-
-/**
  * Network configuration passed to {@link createAirdropClient}.
  *
  * @example
@@ -93,7 +84,7 @@ export type Network = "testnet" | "mainnet" | "futurenet";
  */
 export interface NetworkConfig {
   /** Identifies the target network. */
-  network: Network;
+  network: "testnet" | "mainnet";
   /** Soroban RPC endpoint URL (e.g. `https://soroban-testnet.stellar.org`). */
   rpcUrl: string;
   /** Stellar network passphrase used to sign transactions. */
@@ -108,10 +99,24 @@ export interface NetworkConfig {
    * @default 60000
    */
   pollTimeoutMs?: number;
+  /**
+   * Maximum number of times to retry a transient RPC call before giving up.
+   *
+   * @default 3
+   */
+  maxRetries?: number;
+  /**
+   * Base back-off delay in milliseconds between retry attempts (doubles each attempt).
+   * Intended for test overrides — leave unset in production.
+   *
+   * @default 1000
+   * @internal
+   */
+  _backoffMs?: number;
 }
 
 /**
- * Well-known network presets for testnet, futurenet, and mainnet.
+ * Well-known network presets for testnet and mainnet.
  *
  * Spread these into a {@link NetworkConfig} and add your `contractId`:
  *
@@ -135,11 +140,6 @@ export const NETWORKS: Record<string, Omit<NetworkConfig, "contractId">> = {
     network: "mainnet",
     rpcUrl: "https://mainnet.sorobanrpc.com",
     networkPassphrase: "Public Global Stellar Network ; September 2015",
-  },
-  futurenet: {
-    network: "futurenet",
-    rpcUrl: "https://rpc-futurenet.stellar.org",
-    networkPassphrase: "Test SDF Future Network ; October 2022",
   },
 };
 

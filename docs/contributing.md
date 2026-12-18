@@ -177,3 +177,9 @@ Please read and follow our [Code of Conduct](../CODE_OF_CONDUCT.md) before parti
 ---
 
 > The root [`CONTRIBUTING.md`](../CONTRIBUTING.md) at the repository root is the canonical source. This file in `docs/` is kept in sync for discoverability from the README link.
+
+---
+
+## 🗂 Feature Index
+
+Looking for where a specific feature lives in the code? See the [Feature Index](./feature-index.md) for a cross-reference of the most significant completed features, each with its closing issue number and key file references. For CLI usage and input formats see the [CLI Reference](./cli-reference.md).

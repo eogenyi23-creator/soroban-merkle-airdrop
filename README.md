@@ -49,7 +49,9 @@ soroban-merkle-airdrop/
 │       │   ├── generate.ts     # Build tree from CSV → JSON
 │       │   ├── claim.ts        # Submit claim transaction
 │       │   ├── status.ts       # Query contract status
-│       │   └── deploy.ts       # Deploy guidance
+│       │   ├── deploy.ts       # Deploy + initialise via Stellar SDK
+│       │   ├── pause.ts        # pause / unpause (admin)
+│       │   └── reclaim.ts      # Reclaim unclaimed tokens (admin)
 │       └── index.ts
 ├── web/                        # Next.js claim frontend
 │   └── src/app/
@@ -125,6 +127,10 @@ npm install @soroban-merkle-airdrop/sdk
 pnpm add @soroban-merkle-airdrop/sdk
 ```
 
+For a full walkthrough — building the tree, verifying proofs, querying contract
+state, submitting claims with error handling, and the Freighter wallet flow —
+see [docs/sdk-quickstart.md](docs/sdk-quickstart.md).
+
 ```ts
 import { buildMerkleTree, createAirdropClient, NETWORKS } from '@soroban-merkle-airdrop/sdk';
 
@@ -167,7 +173,8 @@ echo "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN,1000
 GAYOLLLUIZE4DZMBB2ZBKGBUBZLIOYU6XFLW37GBP2VZD3ABNXCW4BVA,500" > airdrop.csv
 
 cd cli && pnpm install && pnpm build
-pnpm start generate --input ../airdrop.csv --output ../merkle-tree.json
+pnpm start generate --input ../airdrop.csv --output ../merkle-tree.json \
+  --contract-id <CONTRACT_ID>
 # → Merkle root: 0xabc123...
 ```
 
@@ -218,6 +225,7 @@ Commands:
 Global options:
   -n, --network <network>      testnet | mainnet  [default: testnet]
   --contract-id <id>           Airdrop contract address
+  --rpc-url <url>              Override the Soroban RPC endpoint
 ```
 
 ### update-root

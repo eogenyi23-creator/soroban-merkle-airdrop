@@ -21,18 +21,22 @@ import {
 vi.mock("@stellar/stellar-sdk", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@stellar/stellar-sdk")>();
 
-  const MockServer = vi.fn().mockImplementation(() => ({
-    sendTransaction: vi.fn(),
-    getTransaction: vi.fn(),
-    getAccount: vi.fn(),
-    simulateTransaction: vi.fn(),
-  }));
+  const MockServer = vi.fn().mockImplementation(function (this: unknown) {
+    Object.assign(this as object, {
+      sendTransaction: vi.fn(),
+      getTransaction: vi.fn(),
+      getAccount: vi.fn(),
+      simulateTransaction: vi.fn(),
+    });
+  });
 
-  const MockTransactionBuilder = vi.fn().mockImplementation(() => ({
-    addOperation: vi.fn().mockReturnThis(),
-    setTimeout: vi.fn().mockReturnThis(),
-    build: vi.fn().mockReturnValue({ sign: vi.fn(), toXDR: vi.fn() }),
-  }));
+  const MockTransactionBuilder = vi.fn().mockImplementation(function (this: unknown) {
+    Object.assign(this as object, {
+      addOperation: vi.fn().mockReturnThis(),
+      setTimeout: vi.fn().mockReturnThis(),
+      build: vi.fn().mockReturnValue({ sign: vi.fn(), toXDR: vi.fn() }),
+    });
+  });
   (MockTransactionBuilder as unknown as { fromXDR: ReturnType<typeof vi.fn> }).fromXDR =
     vi.fn().mockReturnValue({});
 
@@ -46,9 +50,11 @@ vi.mock("@stellar/stellar-sdk", async (importOriginal) => {
       }),
       Api: actual.rpc?.Api ?? {},
     },
-    Contract: vi.fn().mockImplementation(() => ({
-      call: vi.fn().mockReturnValue({}),
-    })),
+    Contract: vi.fn().mockImplementation(function (this: unknown) {
+      Object.assign(this as object, {
+        call: vi.fn().mockReturnValue({}),
+      });
+    }),
     TransactionBuilder: MockTransactionBuilder,
     Address: vi.fn().mockImplementation(() => ({
       toScVal: vi.fn().mockReturnValue({}),

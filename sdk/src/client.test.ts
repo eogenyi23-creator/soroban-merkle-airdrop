@@ -33,11 +33,13 @@ vi.mock("@stellar/stellar-sdk", async (importOriginal) => {
 
   // `TransactionBuilder` is used both as a constructor and via its static
   // `fromXDR` (see `submitSignedTransaction`), so mock both shapes.
-  const MockTransactionBuilder = vi.fn().mockImplementation(() => ({
-    addOperation: vi.fn().mockReturnThis(),
-    setTimeout: vi.fn().mockReturnThis(),
-    build: vi.fn().mockReturnValue({ sign: vi.fn(), toXDR: vi.fn() }),
-  }));
+  const MockTransactionBuilder = vi.fn().mockImplementation(function (this: unknown) {
+    Object.assign(this as object, {
+      addOperation: vi.fn().mockReturnThis(),
+      setTimeout: vi.fn().mockReturnThis(),
+      build: vi.fn().mockReturnValue({ sign: vi.fn(), toXDR: vi.fn() }),
+    });
+  });
   (MockTransactionBuilder as unknown as { fromXDR: ReturnType<typeof vi.fn> }).fromXDR =
     vi.fn().mockReturnValue({});
 
@@ -54,15 +56,7 @@ vi.mock("@stellar/stellar-sdk", async (importOriginal) => {
         call: vi.fn().mockReturnValue({}),
       });
     }),
-    TransactionBuilder: vi.fn().mockImplementation(function (this: unknown) {
-      const self = {
-        addOperation: vi.fn().mockReturnThis(),
-        setTimeout: vi.fn().mockReturnThis(),
-        build: vi.fn().mockReturnValue({ sign: vi.fn(), toXDR: vi.fn() }),
-      };
-      // mockReturnThis needs the methods on `this`
-      Object.assign(this as object, self);
-    }),
+    TransactionBuilder: MockTransactionBuilder,
     Account: vi.fn().mockImplementation(function (this: unknown) {
       Object.assign(this as object, {});
     }),
@@ -285,7 +279,7 @@ describe("createAirdropClient — remainingBalance() (Issue #57)", () => {
     const server = await getMockServer();
 
     server.simulateTransaction.mockResolvedValue({
-      result: { retval: xdr.ScVal.scvI128(new xdr.Int128Parts({ lo: xdr.Uint64.fromString("0"), hi: new xdr.Int64(0) })) },
+      result: { retval: xdr.ScVal.scvI128(new xdr.Int128Parts({ lo: xdr.Uint64.fromString("0"), hi: 0n })) },
       transactionData: {},
       minResourceFee: "100",
     });
@@ -303,7 +297,7 @@ describe("createAirdropClient — remainingBalance() (Issue #57)", () => {
     server.simulateTransaction.mockResolvedValue({
       result: {
         retval: xdr.ScVal.scvI128(
-          new xdr.Int128Parts({ lo: xdr.Uint64.fromString("5000"), hi: new xdr.Int64(0) })
+          new xdr.Int128Parts({ lo: xdr.Uint64.fromString("5000"), hi: 0n })
         ),
       },
       transactionData: {},
@@ -340,7 +334,7 @@ describe("createAirdropClient — tokenDecimals() (Issue #58)", () => {
   });
 
   it("returns null when simulation throws (fallback)", async () => {
-    const client = createAirdropClient(BASE_CONFIG);
+    const client = createAirdropClient({ ...BASE_CONFIG, _backoffMs: 0 });
     const server = await getMockServer();
 
     server.simulateTransaction.mockRejectedValue(new Error("Network error"));
@@ -389,9 +383,9 @@ describe("createAirdropClient — batchClaim() (Issue #496)", () => {
     const server = await getMockServer();
 
     server.getAccount.mockResolvedValue({ id: "GOPER123", sequenceNumber: () => "0" });
-    // Soroban formats errors as Error(Contract, #N). Code 2 = InvalidProof.
+    // Soroban formats errors as Error(Contract, #N). Code 3 = InvalidProof.
     server.simulateTransaction.mockResolvedValue({
-      error: "Error(Contract, #2)",
+      error: "Error(Contract, #3)",
     });
 
     await expect(
