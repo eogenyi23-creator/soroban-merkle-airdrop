@@ -3,6 +3,7 @@
 use super::*;
 use soroban_sdk::{
     testutils::{Address as _, Ledger, MockAuth, MockAuthInvoke},
+    testutils::storage::Persistent as _,
     token::{Client as TokenClient, StellarAssetClient},
     Address, BytesN, Env, IntoVal, Vec,
 };
@@ -327,6 +328,61 @@ fn test_non_admin_reclaim_fails() {
 
     // This should panic because the stored admin's auth is not satisfied.
     client.reclaim();
+}
+
+// ─── Issue 566: is_claimed TTL refresh ─────────────────────────────────────
+
+/// Read the remaining TTL (in ledgers) of the contract's persistent
+/// `Claimed(addr)` entry. Storage can only be touched from inside the
+/// contract, so the read runs in the contract's context via `as_contract`.
+fn claimed_ttl(env: &Env, contract_id: &Address, claimant: &Address) -> u32 {
+    let env = env.clone();
+    let key = DataKey::Claimed(claimant.clone());
+    env.as_contract(contract_id, || {
+        env.storage().persistent().get_ttl(&key)
+    })
+}
+
+/// `is_claimed()` refreshes the persistent `Claimed(addr)` entry's TTL, so a
+/// claim marker cannot be archived (which would make the entry read as absent
+/// and allow a second claim) while the airdrop is still being queried.
+///
+/// The test drives the entry to the edge of archival — exactly one ledger of
+/// TTL remaining — then confirms a read through `is_claimed()` both reports
+/// `true` and restores the TTL.
+#[test]
+fn test_is_claimed_refreshes_persistent_ttl() {
+    let (env, admin, token, contract_id) = setup();
+    let client = AirdropContractClient::new(&env, &contract_id);
+    let claimant = Address::generate(&env);
+
+    let (root, proof, _) = build_two_leaf_tree(&env, &claimant, 1000, &admin, 500);
+
+    mint(&env, &token, &admin, &admin, 1500);
+    client.initialize(&admin, &token, &root, &1500, &DEFAULT_EXPIRATION);
+    client.claim(&claimant, &1000, &proof);
+
+    assert!(client.is_claimed(&claimant));
+
+    // TTL right after the claim: the marker entry is comfortably alive.
+    let ttl_after_claim = claimed_ttl(&env, &contract_id, &claimant);
+    assert!(ttl_after_claim > 1);
+
+    // Simulate near-archival: advance the ledger until the entry has exactly
+    // one ledger of life left. The ledger started at sequence 0, so its
+    // live-until ledger equals the TTL we just read.
+    env.ledger()
+        .set_sequence_number(ttl_after_claim - 1);
+    assert_eq!(claimed_ttl(&env, &contract_id, &claimant), 1);
+
+    // Reading claim status must still report true and must restore the TTL.
+    assert!(client.is_claimed(&claimant));
+
+    let ttl_after_read = claimed_ttl(&env, &contract_id, &claimant);
+    assert!(
+        ttl_after_read > 1,
+        "is_claimed() should refresh the Claimed entry TTL, got {ttl_after_read}"
+    );
 }
 
 // ─── Issue 6: Cross-language leaf-hash test vector ─────────────────────────

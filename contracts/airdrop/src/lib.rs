@@ -268,10 +268,25 @@ impl AirdropContract {
     }
 
     /// Return `true` if `claimant` has already claimed.
+    ///
+    /// Reading a persistent entry does not extend its TTL on its own, so an
+    /// unqueried `Claimed(addr)` entry could eventually be archived — after
+    /// which this check would report `false` and the claimant could claim a
+    /// second time. While the entry exists we therefore refresh its TTL on
+    /// every read, keeping the double-claim marker alive for as long as the
+    /// airdrop is live.
     pub fn is_claimed(env: Env, claimant: Address) -> bool {
-        env.storage()
-            .persistent()
-            .has(&DataKey::Claimed(claimant))
+        let claimed_key = DataKey::Claimed(claimant);
+        if env.storage().persistent().has(&claimed_key) {
+            env.storage().persistent().extend_ttl(
+                &claimed_key,
+                CLAIMED_TTL_THRESHOLD,
+                CLAIMED_TTL,
+            );
+            true
+        } else {
+            false
+        }
     }
 
     /// Return whether the airdrop is currently active.
