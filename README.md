@@ -57,6 +57,7 @@ soroban-merkle-airdrop/
 │       └── claim/page.tsx      # Check eligibility + claim UI
 ├── docs/
 │   ├── architecture.md
+│   ├── ARCHITECTURE_DECISIONS.md
 │   ├── deploying.md
 │   └── contributing.md
 └── .github/workflows/
