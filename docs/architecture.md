@@ -1,49 +1,195 @@
 # Architecture
 
-This repository ships a gas-efficient Merkle tree airdrop for Stellar in four
-parts that share one distribution format:
+## Overview
+
+`soroban-merkle-airdrop` is a gas-efficient token distribution system for
+Stellar. Instead of pushing tokens to thousands of addresses up-front, the
+organizer stores a single 32-byte Merkle root on-chain and recipients pull
+their allocation by submitting a compact Merkle proof. This means:
+
+- **One transaction per recipient**, paid by the recipient themselves.
+- **Constant on-chain storage** regardless of distribution size.
+- **Trustless verification** — the contract checks the proof, no organizer
+  involvement needed at claim time.
+
+---
+
+## Component Diagram
 
 ```
-contracts/airdrop/   Soroban contract (Rust): initialize, claim, reclaim, queries
-sdk/                 TypeScript SDK: tree building, proof verification, RPC client
-cli/                 `merkle-airdrop` CLI: generate / claim / status / deploy
-web/                 Next.js claim frontend
+┌─────────────────────────────────────────────────────────────────────┐
+│  Off-chain                                                           │
+│                                                                      │
+│  ┌──────────────┐   CSV    ┌─────────────────────────────────────┐  │
+│  │  Airdrop list│ ──────► │  TypeScript SDK / CLI (generate)    │  │
+│  │  (addr,amt)  │          │  • builds Merkle tree               │  │
+│  └──────────────┘          │  • outputs merkle-tree.json         │  │
+│                             │    { root, proofs[] }              │  │
+│                             └──────────┬────────────────────────┘  │
+│                                        │ root                       │
+└────────────────────────────────────────┼────────────────────────────┘
+                                         │
+                    ┌────────────────────▼────────────────────────┐
+                    │  Stellar / Soroban                          │
+                    │                                             │
+                    │  ┌───────────────────────────────────────┐  │
+                    │  │  AirdropContract (WASM)               │  │
+                    │  │                                       │  │
+                    │  │  initialize(admin, token,             │  │
+                    │  │            merkle_root,               │  │
+                    │  │            total_amount,              │  │
+                    │  │            expiration)                │  │
+                    │  │                                       │  │
+                    │  │  claim(claimant, amount, proof)       │  │
+                    │  │  set_active(active)                   │  │
+                    │  │  reclaim()                            │  │
+                    │  │  restore()                            │  │
+                    │  │                                       │  │
+                    │  │  queries: merkle_root, is_claimed,    │  │
+                    │  │          is_active, token, admin,     │  │
+                    │  │          total_deposited, expiration  │  │
+                    │  └───────────────────────────────────────┘  │
+                    │              │            │                  │
+                    │   ┌──────────┘            └──────────┐      │
+                    │   ▼                                   ▼      │
+                    │  SEP-41 Token Contract         Claimant      │
+                    │  (holds deposited tokens)      (receives)    │
+                    └─────────────────────────────────────────────┘
+                                         ▲
+                    ┌────────────────────┴────────────────────────┐
+                    │  Clients                                     │
+                    │                                             │
+                    │  ┌──────────────┐   ┌────────────────────┐  │
+                    │  │  TypeScript  │   │  Next.js Web UI    │  │
+                    │  │  SDK         │   │  (claim frontend)  │  │
+                    │  └──────────────┘   └────────────────────┘  │
+                    │  ┌──────────────────────────────────────┐   │
+                    │  │  CLI  (generate / claim / status)    │   │
+                    │  └──────────────────────────────────────┘   │
+                    └─────────────────────────────────────────────┘
 ```
 
-## How the pieces fit together
+---
 
-1. The organiser prepares a CSV of `(address, amount)` allocations.
-2. `merkle-airdrop generate` (CLI) or the SDK builds the Merkle tree off-chain
-   and writes a tree JSON containing the root plus a proof per address.
-3. The organiser deploys the contract and calls `initialize()` with the root,
-   the SEP-41 token, the total amount, and an expiration timestamp. The full
-   total is transferred into the contract up-front.
-4. Recipients claim through the CLI, the SDK, or the web UI by submitting their
-   amount and Merkle proof. The contract verifies the proof against the stored
-   root, writes a persistent `Claimed(addr)` marker, and transfers the tokens.
-5. After expiration the admin may call `reclaim()` to recover whatever was
-   never claimed.
+## Contract Storage Layout
 
-## Where things live
+All storage uses `DataKey` variants defined in `contracts/airdrop/src/types.rs`.
 
-- `contracts/airdrop/src/lib.rs` — entry points, storage layout, and events.
-- `contracts/airdrop/src/merkle.rs` — leaf hashing and proof verification.
-- `contracts/airdrop/src/types.rs` — storage keys (`DataKey`) and errors.
-- `contracts/airdrop/src/test.rs` — contract test suite, including the
-  cross-language leaf-hash test vector shared with the SDK.
-- `sdk/src/merkle.ts` — the TypeScript tree builder/verifier; its leaf and node
-  hashing must stay byte-compatible with `merkle.rs`.
-- `sdk/src/client.ts` — RPC client for the contract's entry points.
-- `cli/src/commands/` — one file per CLI command.
+| Key | Storage type | Value type | Description |
+|-----|-------------|------------|-------------|
+| `DataKey::MerkleRoot` | Instance | `BytesN<32>` | Merkle root of the distribution tree |
+| `DataKey::TokenAddress` | Instance | `Address` | SEP-41 token contract being distributed |
+| `DataKey::Admin` | Instance | `Address` | Controls pause / reclaim |
+| `DataKey::TotalDeposited` | Instance | `i128` | Tokens deposited at initialisation |
+| `DataKey::Active` | Instance | `bool` | Whether claims are currently accepted |
+| `DataKey::Expiration` | Instance | `u64` | Unix timestamp after which reclaim is permitted |
+| `DataKey::ClaimedCount` | Instance | `u32` | Running count of successful claims |
+| `DataKey::TotalClaimed` | Instance | `i128` | Sum of all tokens transferred by successful claims |
+| `DataKey::ClaimedTtl` | Instance | `u32` | Configured TTL (ledgers) for per-claimant `Claimed` entries |
+| `DataKey::InstanceTtl` | Instance | `u32` | Configured TTL (ledgers) for instance storage |
+| `DataKey::Claimed(addr)` | Persistent | `bool` | Set to `true` once `addr` has claimed |
 
-The leaf and node hash formats are documented in the repository README; the
-Rust and TypeScript implementations are kept in lockstep by the shared test
-vector.
+Instance entries share one TTL (default ~2 years / 12 614 400 ledgers,
+configurable via `instance_ttl` in `initialize`). Every read-query and the
+`restore()` helper re-extends this TTL so dormant airdrops are not archived.
+Per-claimant `Claimed` entries each have their own TTL (same default value,
+configurable via `claimed_ttl` in `initialize`) and are extended at claim time
+and refreshed by `is_claimed()` to prevent archival from silently re-enabling
+a double-claim.
 
-## Why it is built this way
+---
 
-The rationale behind the structural choices — no claim deadline, re-entrancy
-ordering, sorted node hashing, TTL policy, and the rest — is recorded in
-[ARCHITECTURE_DECISIONS.md](ARCHITECTURE_DECISIONS.md). When you change a
-decision that has an entry there, update the entry (or append a superseding
-one) in the same pull request.
+## Merkle Algorithm
+
+### Leaf hash
+
+A leaf encodes one `(contract_id, address, amount)` triple. The contract address
+acts as a domain separator so that a proof valid on one deployment cannot be
+replayed against a second deployment sharing the same Merkle root. See
+[docs/replay-attack-analysis.md](replay-attack-analysis.md) for the full
+threat analysis.
+
+```
+leaf = SHA-256(
+         SHA-256(strkey_utf8_bytes(contract))
+      ++ SHA-256(strkey_utf8_bytes(address))
+      ++ amount_be16
+       )
+```
+
+Step by step:
+
+1. Convert the **contract** `Address` to its Stellar strkey string
+   (e.g. `CABC…` for Soroban contracts).
+2. Take the **UTF-8 bytes** of that string and hash with **SHA-256**
+   → 32-byte `contract_hash` (domain separator).
+3. Convert the **claimant** `Address` to its Stellar strkey string
+   (e.g. `GABC…` for accounts, `CABC…` for contracts).
+4. Take the **UTF-8 bytes** of that string and hash with **SHA-256**
+   → 32-byte `addr_hash`.
+5. Encode `amount` as a **16-byte big-endian** `i128`.
+6. Concatenate `contract_hash ++ addr_hash ++ amount_be16` (80 bytes total).
+7. Hash with **SHA-256** → 32-byte leaf.
+
+The per-address double-hash is required because Soroban's `Address` type does
+not expose raw public-key bytes inside contract code. Hashing the strkey UTF-8
+string is the stable, canonical substitute. Both the Rust contract (`merkle.rs`)
+and the TypeScript SDK (`sdk/src/merkle.ts`) must implement this identically.
+
+### Node hash
+
+Interior nodes are combined with the two children **sorted lexicographically**
+before hashing:
+
+```
+node = SHA-256( min(left, right) ++ max(left, right) )
+```
+
+Sorting makes the tree **position-independent**: the same distribution produces
+the same root regardless of the order the leaves were inserted.
+
+### Proof structure
+
+A proof is an ordered list of sibling hashes from the leaf up to (but not
+including) the root. Verification recomputes the root by repeatedly applying
+the node-hash formula and comparing the final value to the stored root.
+
+---
+
+## Data Flow
+
+### Organiser — setup
+
+```
+1. Build list: [ (address₁, amount₁), (address₂, amount₂), … ]
+2. CLI/SDK: generate Merkle tree → { root: bytes32, proofs: { addr → proof[] } }
+3. Deploy AirdropContract WASM to Stellar
+4. Call initialize(admin, token, root, total_amount, expiration)
+   └─ contract pulls total_amount tokens from admin via SEP-41 transfer_from
+5. Distribute merkle-tree.json to recipients (IPFS, website, etc.)
+```
+
+### Recipient — claim
+
+```
+1. Recipient looks up their proof in merkle-tree.json
+2. Call claim(claimant, amount, proof)
+   ├─ claimant.require_auth()         — wallet signs the transaction
+   ├─ check Active flag
+   ├─ check amount > 0
+   ├─ check Claimed(claimant) not set
+   ├─ recompute leaf = leaf_hash(contract_id, claimant, amount)
+   ├─ verify_proof(root, leaf, proof) — walk proof, recompute root
+   ├─ set Claimed(claimant) = true    — re-entrancy guard before transfer
+   └─ SEP-41 transfer(contract → claimant, amount)
+```
+
+### Organiser — reclaim (after expiration)
+
+```
+1. After ledger timestamp ≥ expiration:
+2. Call reclaim()
+   ├─ admin.require_auth()
+   ├─ check timestamp ≥ expiration
+   └─ SEP-41 transfer(contract → admin, remaining_balance)
+```
