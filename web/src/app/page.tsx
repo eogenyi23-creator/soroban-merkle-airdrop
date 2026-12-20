@@ -1,6 +1,23 @@
+"use client";
+
+import { useEffect, useState } from "react";
 import Link from "next/link";
+import { createAirdropClient, NETWORKS } from "@soroban-merkle-airdrop/sdk";
+import type { ContractInfo } from "@soroban-merkle-airdrop/sdk";
+import { useNetwork } from "./context/NetworkContext";
 
 export default function HomePage() {
+  const { network, contractId } = useNetwork();
+  const [info, setInfo] = useState<ContractInfo | null>(null);
+
+  useEffect(() => {
+    if (!contractId) return;
+    const client = createAirdropClient({ ...NETWORKS[network], contractId });
+    client.contractInfo().then(setInfo).catch(() => {
+      // contractInfo is best-effort on the landing page; silently ignore errors.
+    });
+  }, [network, contractId]);
+
   return (
     <div>
       <div style={{ textAlign: "center", marginBottom: 56 }}>
@@ -30,6 +47,86 @@ export default function HomePage() {
           Check Eligibility →
         </Link>
       </div>
+
+      {/* ── Airdrop progress (single contractInfo() call) ── */}
+      {info && (
+        <div
+          data-testid="airdrop-progress"
+          style={{
+            display: "flex",
+            gap: 16,
+            justifyContent: "center",
+            marginBottom: 40,
+            flexWrap: "wrap",
+          }}
+        >
+          <div
+            style={{
+              border: "1px solid #222",
+              borderRadius: 12,
+              padding: "16px 24px",
+              background: "#111",
+              textAlign: "center",
+              minWidth: 140,
+            }}
+          >
+            <div style={{ fontSize: 11, color: "#888", textTransform: "uppercase", letterSpacing: 1 }}>
+              Deposited
+            </div>
+            <div
+              data-testid="total-deposited"
+              style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}
+            >
+              {info.totalDeposited.toString()}
+            </div>
+          </div>
+          <div
+            style={{
+              border: "1px solid #222",
+              borderRadius: 12,
+              padding: "16px 24px",
+              background: "#111",
+              textAlign: "center",
+              minWidth: 140,
+            }}
+          >
+            <div style={{ fontSize: 11, color: "#888", textTransform: "uppercase", letterSpacing: 1 }}>
+              Claimed
+            </div>
+            <div
+              data-testid="total-claimed"
+              style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}
+            >
+              {info.totalClaimed.toString()}
+            </div>
+          </div>
+          <div
+            style={{
+              border: "1px solid #222",
+              borderRadius: 12,
+              padding: "16px 24px",
+              background: "#111",
+              textAlign: "center",
+              minWidth: 140,
+            }}
+          >
+            <div style={{ fontSize: 11, color: "#888", textTransform: "uppercase", letterSpacing: 1 }}>
+              Status
+            </div>
+            <div
+              data-testid="airdrop-status"
+              style={{
+                fontSize: 16,
+                fontWeight: 700,
+                marginTop: 4,
+                color: info.isActive ? "#4caf50" : "#f0a500",
+              }}
+            >
+              {info.isActive ? "Active" : "Inactive"}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ── Feature grid — 3 col on desktop, 2 col on tablet, 1 col on mobile ── */}
       <div className="feature-grid" role="list">

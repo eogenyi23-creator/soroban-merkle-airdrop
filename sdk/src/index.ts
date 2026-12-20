@@ -28,5 +28,7 @@ export type {
   MerkleTreeResult,
   NetworkConfig,
   ClaimResult,
+  ReclaimResult,
+  ContractInfo,
 } from "./types.js";
-export { NETWORKS } from "./types.js";
+export { NETWORKS, AirdropContractError, AirdropError, RpcError } from "./types.js";

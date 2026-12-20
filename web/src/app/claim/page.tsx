@@ -15,8 +15,9 @@
  */
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { createAirdropClient, verifyProof, NETWORKS } from "@soroban-merkle-airdrop/sdk";
+import type { ContractInfo } from "@soroban-merkle-airdrop/sdk";
 import {
   getPublicKey,
   signTransaction,
@@ -43,6 +44,9 @@ export type TreeSource = "url" | "paste";
 export default function ClaimPage() {
   const { network, contractId } = useNetwork();
 
+  // Contract info (single RPC call on mount)
+  const [contractInfoData, setContractInfoData] = useState<ContractInfo | null>(null);
+
   // Wallet state — no secret key ever stored
   const [walletAddress, setWalletAddress] = useState("");
   const [walletConnected, setWalletConnected] = useState(false);
@@ -63,6 +67,16 @@ export default function ClaimPage() {
   const [status, setStatus] = useState<Status>("idle");
   const [message, setMessage] = useState("");
   const [txHash, setTxHash] = useState("");
+
+  // ─── Load contract info on mount (single RPC call) ─────────────────────────
+
+  useEffect(() => {
+    if (!contractId) return;
+    const client = createAirdropClient({ ...NETWORKS[network], contractId });
+    client.contractInfo().then(setContractInfoData).catch(() => {
+      // Best-effort; the page still works without it.
+    });
+  }, [network, contractId]);
 
   // ─── Connect Wallet (Freighter) ─────────────────────────────────────────────
 
@@ -173,6 +187,16 @@ export default function ClaimPage() {
     try {
       if (!contractId) throw new Error("Airdrop contract not configured. Set NEXT_PUBLIC_AIRDROP_CONTRACT_ID.");
       const client = createAirdropClient({ ...NETWORKS[network], contractId });
+
+      // Refresh contract info if not yet loaded (re-uses the single call if
+      // already populated from the mount effect).
+      const info = contractInfoData ?? (await client.contractInfo());
+      if (info && !info.isActive) {
+        setStatus("error");
+        setMessage("The airdrop is currently inactive.");
+        return;
+      }
+
       const claimed = await client.isClaimed(walletAddress.trim());
       if (claimed) {
         setStatus("claimed");
@@ -184,8 +208,13 @@ export default function ClaimPage() {
           setStatus("not_eligible");
           setMessage("This address is not in the airdrop list.");
         } else {
+          const expiry = info?.expiration ?? null;
+          const expiryNote =
+            expiry !== null
+              ? ` Expires: ${new Date(Number(expiry) * 1000).toLocaleDateString()}.`
+              : "";
           setStatus("eligible");
-          setMessage(`Eligible! Amount: ${entry.amount} tokens`);
+          setMessage(`Eligible! Amount: ${entry.amount} tokens${expiryNote}`);
         }
       } else {
         setStatus("eligible");

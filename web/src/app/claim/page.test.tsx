@@ -25,6 +25,7 @@ const {
   mockIsConnected,
   mockGetPublicKey,
   mockSignTransaction,
+  mockContractInfoFn,
 } = vi.hoisted(() => ({
   mockIsClaimedFn: vi.fn<() => Promise<boolean>>(),
   mockBuildClaimTransactionFn: vi.fn<() => Promise<string>>(),
@@ -35,6 +36,7 @@ const {
   mockIsConnected: vi.fn<() => Promise<boolean>>(),
   mockGetPublicKey: vi.fn<() => Promise<string>>(),
   mockSignTransaction: vi.fn<() => Promise<string>>(),
+  mockContractInfoFn: vi.fn<() => Promise<null>>().mockResolvedValue(null),
 }));
 
 // ─── SDK mock ─────────────────────────────────────────────────────────────────
@@ -43,6 +45,7 @@ vi.mock("@soroban-merkle-airdrop/sdk", () => ({
     isClaimed: mockIsClaimedFn,
     buildClaimTransaction: mockBuildClaimTransactionFn,
     submitSignedTransaction: mockSubmitSignedTransactionFn,
+    contractInfo: mockContractInfoFn,
   })),
   verifyProof: mockVerifyProof,
   NETWORKS: {
@@ -327,5 +330,71 @@ describe("ClaimPage — check error flow", () => {
     await waitFor(() =>
       expect(screen.getByTestId("status-message")).toHaveTextContent(/rpc unavailable/i)
     );
+  });
+});
+
+describe("ClaimPage — contractInfo() on mount (issue #568)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockIsConnected.mockResolvedValue(true);
+    mockGetPublicKey.mockResolvedValue(ELIGIBLE_ADDRESS);
+    mockIsClaimedFn.mockResolvedValue(false);
+    mockVerifyProof.mockReturnValue(true);
+  });
+
+  it("calls contractInfo() once on mount", async () => {
+    mockContractInfoFn.mockResolvedValue(null);
+    renderWithNetwork(<ClaimPage />);
+
+    await waitFor(() => expect(mockContractInfoFn).toHaveBeenCalledTimes(1));
+  });
+
+  it("includes expiration note in eligible message when contractInfo provides it", async () => {
+    // expiration = 2000-01-01 00:00:00 UTC
+    mockContractInfoFn.mockResolvedValue({
+      totalDeposited: 10_000n,
+      totalClaimed: 500n,
+      isActive: true,
+      merkleRoot: "abc123",
+      expiration: 946684800n,
+    });
+
+    renderWithNetwork(<ClaimPage />);
+    await connectWallet();
+    await pasteTree();
+
+    // Wait for contractInfo to be called
+    await waitFor(() => expect(mockContractInfoFn).toHaveBeenCalledTimes(1));
+
+    await userEvent.click(screen.getByRole("button", { name: /check eligibility/i }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("status-message")).toHaveTextContent(/eligible/i)
+    );
+    // The expiration date should appear in the status message
+    expect(screen.getByTestId("status-message")).toHaveTextContent(/expires/i);
+  });
+
+  it("shows inactive error when contractInfo reports isActive=false", async () => {
+    mockContractInfoFn.mockResolvedValue({
+      totalDeposited: 10_000n,
+      totalClaimed: 500n,
+      isActive: false,
+      merkleRoot: "abc123",
+      expiration: null,
+    });
+
+    renderWithNetwork(<ClaimPage />);
+    await connectWallet();
+
+    // Wait for contractInfo to load
+    await waitFor(() => expect(mockContractInfoFn).toHaveBeenCalledTimes(1));
+
+    await userEvent.click(screen.getByRole("button", { name: /check eligibility/i }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("status-message")).toHaveTextContent(/inactive/i)
+    );
+    expect(mockIsClaimedFn).not.toHaveBeenCalled();
   });
 });

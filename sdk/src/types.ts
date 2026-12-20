@@ -60,7 +60,32 @@ export interface ClaimResult {
   amount: bigint;
 }
 
-// ─── Typed error classes ─────────────────────────────────────────────────────
+/** Result returned from a reclaim transaction. */
+export interface ReclaimResult {
+  success: boolean;
+  txHash: string;
+  amount: bigint;
+}
+
+/**
+ * All instance state returned by the contract's `contract_info()` function.
+ * Using this in a single call avoids multiple RPC round-trips on page load.
+ */
+export interface ContractInfo {
+  /** Total tokens deposited into the contract (in base units). */
+  totalDeposited: bigint;
+  /** Total tokens successfully claimed so far (in base units). */
+  totalClaimed: bigint;
+  /** Whether the airdrop is currently active. */
+  isActive: boolean;
+  /** 32-byte Merkle root as a hex string, or null if not initialised. */
+  merkleRoot: string | null;
+  /**
+   * Expiration timestamp (Unix seconds) after which reclaim is allowed.
+   * Null if the contract has not been initialised or has no expiration set.
+   */
+  expiration: bigint | null;
+}
 
 /**
  * Numeric error codes returned by the on-chain airdrop contract.

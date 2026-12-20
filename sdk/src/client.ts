@@ -16,7 +16,7 @@ import {
   Account,
   Networks,
 } from "@stellar/stellar-sdk";
-import type { ClaimProof, ClaimResult, NetworkConfig } from "./types.js";
+import type { ClaimProof, ClaimResult, ReclaimResult, ContractInfo, NetworkConfig } from "./types.js";
 import { AirdropContractError, RpcError } from "./types.js";
 
 export function createAirdropClient(config: NetworkConfig) {
@@ -52,6 +52,12 @@ export function createAirdropClient(config: NetworkConfig) {
     return BigInt(scValToNative(result) as number);
   }
 
+  /** Fetch total tokens claimed so far. */
+  async function totalClaimed(): Promise<bigint> {
+    const result = await simulateRead(contractInst.call("total_claimed"));
+    return BigInt(scValToNative(result) as number);
+  }
+
   /**
    * Fetch the expiration timestamp (Unix seconds) after which reclaim is allowed.
    * Returns null if the contract has not been initialised or has no expiration set.
@@ -61,6 +67,48 @@ export function createAirdropClient(config: NetworkConfig) {
     const native = scValToNative(result);
     if (native === null || native === undefined) return null;
     return BigInt(native as number);
+  }
+
+  /**
+   * Fetch all contract instance state in a single RPC call.
+   *
+   * Equivalent to calling `is_active()`, `merkle_root()`, `total_deposited()`,
+   * `total_claimed()`, and `expiration()` individually but only incurs one
+   * network round-trip.
+   *
+   * @returns A {@link ContractInfo} snapshot, or null if the contract is
+   *   uninitialised (i.e. the simulation returns an empty result).
+   */
+  async function contractInfo(): Promise<ContractInfo | null> {
+    let result: xdr.ScVal;
+    try {
+      result = await simulateRead(contractInst.call("contract_info"));
+    } catch {
+      return null;
+    }
+
+    const native = scValToNative(result) as Record<string, unknown> | null | undefined;
+    if (!native) return null;
+
+    const rawRoot = native["merkle_root"];
+    const merkleRoot =
+      rawRoot instanceof Uint8Array
+        ? Buffer.from(rawRoot).toString("hex")
+        : typeof rawRoot === "string"
+        ? rawRoot
+        : null;
+
+    const rawExp = native["expiration"];
+    const exp =
+      rawExp !== null && rawExp !== undefined ? BigInt(rawExp as number) : null;
+
+    return {
+      totalDeposited: BigInt((native["total_deposited"] as number | bigint) ?? 0),
+      totalClaimed: BigInt((native["total_claimed"] as number | bigint) ?? 0),
+      isActive: Boolean(native["is_active"]),
+      merkleRoot,
+      expiration: exp,
+    };
   }
 
   /**
@@ -237,6 +285,77 @@ export function createAirdropClient(config: NetworkConfig) {
     }
   }
 
+  /**
+   * Reclaim unclaimed tokens after the airdrop has expired. Admin only.
+   *
+   * Calls the contract's `reclaim()` function which transfers any remaining
+   * token balance back to the admin. Can only succeed once the expiration
+   * timestamp has been passed.
+   *
+   * @param adminSecretKey - The admin's Stellar secret key (S...).
+   * @returns ReclaimResult containing the transaction hash and amount reclaimed.
+   */
+  async function reclaim(adminSecretKey: string): Promise<ReclaimResult> {
+    const keypair = Keypair.fromSecret(adminSecretKey);
+    const sourceAccount = await server.getAccount(keypair.publicKey());
+
+    const tx = new TransactionBuilder(sourceAccount, {
+      fee: BASE_FEE,
+      networkPassphrase: config.networkPassphrase,
+    })
+      .addOperation(contractInst.call("reclaim"))
+      .setTimeout(30)
+      .build();
+
+    const simResult = await server.simulateTransaction(tx);
+    if (rpc.Api.isSimulationError(simResult)) {
+      const contractCode = parseContractErrorCode(simResult.error);
+      if (contractCode !== null) {
+        throw new AirdropContractError(contractCode);
+      }
+      throw new RpcError(`Simulation failed: ${simResult.error}`);
+    }
+
+    const preparedTx = rpc.assembleTransaction(tx, simResult).build();
+    preparedTx.sign(keypair);
+
+    const sendResult = await server.sendTransaction(preparedTx);
+    if (sendResult.status === "ERROR") {
+      throw new RpcError(
+        `Transaction submission failed`,
+        sendResult.errorResult?.toXDR("base64")
+      );
+    }
+
+    const txHash = sendResult.hash;
+    const reclaimDeadline = Date.now() + pollTimeoutMs;
+    while (true) {
+      await sleep(2000);
+      if (Date.now() >= reclaimDeadline) {
+        throw new RpcError(
+          `Transaction confirmation timeout after ${pollTimeoutMs}ms: ${txHash}`
+        );
+      }
+      const poll = await server.getTransaction(txHash);
+      if (poll.status === "SUCCESS") {
+        // Extract the returned i128 amount from the transaction result.
+        let amount = 0n;
+        try {
+          const retval = (poll as rpc.Api.GetSuccessfulTransactionResponse).returnValue;
+          if (retval) {
+            amount = BigInt(scValToNative(retval) as number);
+          }
+        } catch {
+          // Amount extraction is best-effort; the reclaim succeeded regardless.
+        }
+        return { success: true, txHash, amount };
+      }
+      if (poll.status === "FAILED") {
+        throw new RpcError(`Transaction failed on-chain: ${txHash}`);
+      }
+    }
+  }
+
   async function simulateRead(operation: xdr.Operation): Promise<xdr.ScVal> {
     const dummy = Keypair.random();
     const account = new Account(dummy.publicKey(), "0");
@@ -259,7 +378,7 @@ export function createAirdropClient(config: NetworkConfig) {
     return new Promise((r) => setTimeout(r, ms));
   }
 
-  return { isClaimed, isActive, merkleRoot, totalDeposited, expiration, claim, buildClaimTransaction, submitSignedTransaction };
+  return { isClaimed, isActive, merkleRoot, totalDeposited, totalClaimed, expiration, contractInfo, claim, reclaim, buildClaimTransaction, submitSignedTransaction };
 }
 
 /**

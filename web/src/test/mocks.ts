@@ -4,11 +4,13 @@ import { vi } from "vitest";
 export const mockIsClaimedFn = vi.fn<() => Promise<boolean>>();
 export const mockBuildClaimTransactionFn = vi.fn<() => Promise<string>>();
 export const mockSubmitSignedTransactionFn = vi.fn<() => Promise<{ txHash: string; amount: bigint }>>();
+export const mockContractInfoFn = vi.fn<() => Promise<null>>().mockResolvedValue(null);
 
 export const mockCreateAirdropClient = vi.fn(() => ({
   isClaimed: mockIsClaimedFn,
   buildClaimTransaction: mockBuildClaimTransactionFn,
   submitSignedTransaction: mockSubmitSignedTransactionFn,
+  contractInfo: mockContractInfoFn,
 }));
 
 export const mockVerifyProof = vi.fn<() => boolean>().mockReturnValue(true);
