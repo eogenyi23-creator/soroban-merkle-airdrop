@@ -136,6 +136,14 @@ export const claimCommand = new Command("claim")
       process.exit(1);
     }
 
+    // Validate secret key format before attempting any RPC calls.
+    try {
+      validateSecretKey(secretKey, "claim");
+    } catch (err) {
+      console.error(chalk.red(`Error: ${(err as Error).message}`));
+      process.exit(1);
+    }
+
     const spinner = ora("Loading Merkle tree...").start();
     try {
         const validatedSecretKey = verifyOnly

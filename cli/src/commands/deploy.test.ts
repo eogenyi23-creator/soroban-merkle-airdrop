@@ -182,12 +182,15 @@ async function makeDeployXdrResult() {
 
 // ─── Test helpers ─────────────────────────────────────────────────────────────
 
+// A real valid Stellar testnet secret seed (no real funds — test-only).
+const VALID_SECRET_KEY = "SDFX3HR54FKWVRC3L4DQBC4SQLVXHXNCJOXQAROW5BIQHBVU6CQVHYTS";
+
 const BASE_OPTS: DeployOptions = {
   wasm: "contract.wasm",
   token: "CTOKEN123",
   tree: "merkle-tree.json",
   expiration: "9999999999",
-  secretKey: "STEST123SECRETKEY",
+  secretKey: VALID_SECRET_KEY,
   network: "testnet",
   pollIntervalMs: 0, // skip sleep() delays in tests
 };
