@@ -52,6 +52,12 @@ export function createAirdropClient(config: NetworkConfig) {
     return BigInt(scValToNative(result) as number);
   }
 
+  /** Fetch total tokens claimed so far. */
+  async function totalClaimed(): Promise<bigint> {
+    const result = await simulateRead(contractInst.call("total_claimed"));
+    return BigInt(scValToNative(result) as number);
+  }
+
   /**
    * Fetch the expiration timestamp (Unix seconds) after which reclaim is allowed.
    * Returns null if the contract has not been initialised or has no expiration set.
@@ -259,7 +265,7 @@ export function createAirdropClient(config: NetworkConfig) {
     return new Promise((r) => setTimeout(r, ms));
   }
 
-  return { isClaimed, isActive, merkleRoot, totalDeposited, expiration, claim, buildClaimTransaction, submitSignedTransaction };
+  return { isClaimed, isActive, merkleRoot, totalDeposited, totalClaimed, expiration, claim, buildClaimTransaction, submitSignedTransaction };
 }
 
 /**
