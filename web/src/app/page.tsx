@@ -3,20 +3,49 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { createAirdropClient, NETWORKS } from "@soroban-merkle-airdrop/sdk";
-import type { ContractInfo } from "@soroban-merkle-airdrop/sdk";
 import { useNetwork } from "./context/NetworkContext";
+
+interface AirdropProgress {
+  totalDeposited: bigint;
+  totalClaimed: bigint;
+  remainingBalance: bigint;
+}
 
 export default function HomePage() {
   const { network, contractId } = useNetwork();
-  const [info, setInfo] = useState<ContractInfo | null>(null);
+  const [progress, setProgress] = useState<AirdropProgress | null>(null);
+  const [progressLoading, setProgressLoading] = useState(false);
 
   useEffect(() => {
     if (!contractId) return;
+    let cancelled = false;
+    setProgressLoading(true);
+
     const client = createAirdropClient({ ...NETWORKS[network], contractId });
-    client.contractInfo().then(setInfo).catch(() => {
-      // contractInfo is best-effort on the landing page; silently ignore errors.
-    });
-  }, [network, contractId]);
+    Promise.all([client.totalDeposited(), client.totalClaimed()])
+      .then(([totalDeposited, totalClaimed]) => {
+        if (!cancelled) {
+          setProgress({
+            totalDeposited,
+            totalClaimed,
+            remainingBalance: (totalDeposited as bigint) - (totalClaimed as bigint),
+          });
+        }
+      })
+      .catch(() => {
+        // Non-fatal: progress display is best-effort
+      })
+      .finally(() => {
+        if (!cancelled) setProgressLoading(false);
+      });
+
+    return () => { cancelled = true; };
+  }, [contractId, network]);
+
+  const claimedPct =
+    progress && progress.totalDeposited > 0n
+      ? Number((progress.totalClaimed * 10000n) / progress.totalDeposited) / 100
+      : 0;
 
   return (
     <div>
@@ -35,8 +64,8 @@ export default function HomePage() {
             display: "inline-flex",
             alignItems: "center",
             padding: "14px 36px",
-            background: "#8ae4ff",
-            color: "#000",
+            background: "var(--accent)",
+            color: "var(--accent-fg)",
             fontWeight: 700,
             fontSize: 16,
             borderRadius: 10,
@@ -48,83 +77,81 @@ export default function HomePage() {
         </Link>
       </div>
 
-      {/* ── Airdrop progress (single contractInfo() call) ── */}
-      {info && (
+      {/* ── Airdrop progress bar ── */}
+      {contractId && (
         <div
-          data-testid="airdrop-progress"
+          aria-label="Airdrop progress"
           style={{
-            display: "flex",
-            gap: 16,
-            justifyContent: "center",
+            border: "1px solid #222",
+            borderRadius: 12,
+            padding: 24,
+            background: "#111",
             marginBottom: 40,
-            flexWrap: "wrap",
           }}
         >
-          <div
-            style={{
-              border: "1px solid #222",
-              borderRadius: 12,
-              padding: "16px 24px",
-              background: "#111",
-              textAlign: "center",
-              minWidth: 140,
-            }}
-          >
-            <div style={{ fontSize: 11, color: "#888", textTransform: "uppercase", letterSpacing: 1 }}>
-              Deposited
-            </div>
-            <div
-              data-testid="total-deposited"
-              style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}
-            >
-              {info.totalDeposited.toString()}
-            </div>
-          </div>
-          <div
-            style={{
-              border: "1px solid #222",
-              borderRadius: 12,
-              padding: "16px 24px",
-              background: "#111",
-              textAlign: "center",
-              minWidth: 140,
-            }}
-          >
-            <div style={{ fontSize: 11, color: "#888", textTransform: "uppercase", letterSpacing: 1 }}>
-              Claimed
-            </div>
-            <div
-              data-testid="total-claimed"
-              style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}
-            >
-              {info.totalClaimed.toString()}
-            </div>
-          </div>
-          <div
-            style={{
-              border: "1px solid #222",
-              borderRadius: 12,
-              padding: "16px 24px",
-              background: "#111",
-              textAlign: "center",
-              minWidth: 140,
-            }}
-          >
-            <div style={{ fontSize: 11, color: "#888", textTransform: "uppercase", letterSpacing: 1 }}>
-              Status
-            </div>
-            <div
-              data-testid="airdrop-status"
-              style={{
-                fontSize: 16,
-                fontWeight: 700,
-                marginTop: 4,
-                color: info.isActive ? "#4caf50" : "#f0a500",
-              }}
-            >
-              {info.isActive ? "Active" : "Inactive"}
-            </div>
-          </div>
+          <h2 style={{ margin: "0 0 16px", fontSize: 16, fontWeight: 700 }}>Airdrop Progress</h2>
+
+          {progressLoading && (
+            <p style={{ color: "#888", fontSize: 13, margin: 0 }}>Loading progress…</p>
+          )}
+
+          {!progressLoading && progress === null && (
+            <p style={{ color: "#888", fontSize: 13, margin: 0 }}>Could not load progress data.</p>
+          )}
+
+          {progress !== null && (
+            <>
+              {/* Progress bar */}
+              <div
+                role="progressbar"
+                aria-valuenow={claimedPct}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-label={`${claimedPct.toFixed(1)}% of tokens claimed`}
+                style={{
+                  background: "#1a1a1a",
+                  borderRadius: 8,
+                  height: 18,
+                  overflow: "hidden",
+                  marginBottom: 10,
+                  border: "1px solid #333",
+                }}
+              >
+                <div
+                  style={{
+                    width: `${Math.min(100, claimedPct)}%`,
+                    height: "100%",
+                    background: claimedPct >= 100 ? "#4caf50" : "#8ae4ff",
+                    borderRadius: 8,
+                    transition: "width 0.4s ease",
+                    minWidth: claimedPct > 0 ? 4 : 0,
+                  }}
+                />
+              </div>
+
+              {/* Labels */}
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  fontSize: 13,
+                  color: "#aaa",
+                }}
+              >
+                <span>
+                  <strong style={{ color: "#ededed" }}>
+                    {progress.totalClaimed.toLocaleString()}
+                  </strong>{" "}
+                  tokens claimed out of{" "}
+                  <strong style={{ color: "#ededed" }}>
+                    {progress.totalDeposited.toLocaleString()}
+                  </strong>{" "}
+                  total
+                </span>
+                <span style={{ color: "#888" }}>{claimedPct.toFixed(1)}%</span>
+              </div>
+            </>
+          )}
         </div>
       )}
 

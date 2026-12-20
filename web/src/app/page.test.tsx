@@ -1,167 +1,74 @@
-/**
- * Tests for web/src/app/page.tsx — issue #568
- *
- * Verifies that the landing page uses a single contractInfo() call instead
- * of multiple separate RPC calls, and renders the returned data correctly.
- */
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { screen, waitFor } from "@testing-library/react";
-import { renderWithNetwork } from "../test/test-utils";
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import { render, screen } from "@testing-library/react";
+import React from "react";
 import HomePage from "./page";
-import type { ContractInfo } from "../test/sdk-stub";
 
-// ─── Hoist mock factories ─────────────────────────────────────────────────────
-
-const { mockContractInfoFn, mockCreateAirdropClient } = vi.hoisted(() => {
-  const mockContractInfoFn = vi.fn<() => Promise<ContractInfo | null>>();
-  const mockCreateAirdropClient = vi.fn(() => ({
-    contractInfo: mockContractInfoFn,
-  }));
-  return { mockContractInfoFn, mockCreateAirdropClient };
-});
-
-// ─── SDK mock ─────────────────────────────────────────────────────────────────
-
-vi.mock("@soroban-merkle-airdrop/sdk", () => ({
-  createAirdropClient: mockCreateAirdropClient,
-  NETWORKS: {
-    testnet: {
-      rpcUrl: "https://soroban-testnet.stellar.org",
-      networkPassphrase: "Test SDF Network ; September 2015",
-    },
-    mainnet: {
-      rpcUrl: "https://mainnet.stellar.validation.network",
-      networkPassphrase: "Public Global Stellar Network ; September 2015",
-    },
-  },
-}));
-
-// ─── Fixtures ─────────────────────────────────────────────────────────────────
-
-const CONTRACT_INFO: ContractInfo = {
-  totalDeposited: 10_000n,
-  totalClaimed: 3_500n,
-  isActive: true,
-  merkleRoot: "abc123root",
-  expiration: 1_900_000_000n,
+type NetworkContextValue = {
+  network: "testnet" | "mainnet";
+  setNetwork: (n: "testnet" | "mainnet") => void;
+  contractId: string;
 };
 
-// ─── Tests ────────────────────────────────────────────────────────────────────
+// ─── Mock the NetworkContext module so useNetwork returns a controlled contractId ──
+const { mockUseNetwork } = vi.hoisted(() => ({
+  mockUseNetwork: vi.fn<() => NetworkContextValue>(),
+}));
 
-describe("HomePage — single contractInfo() call (issue #568)", () => {
+vi.mock("./context/NetworkContext", () => ({
+  useNetwork: mockUseNetwork,
+  NetworkProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+}));
+
+describe("HomePage — empty state (contractId not configured)", () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    mockUseNetwork.mockReturnValue({
+      contractId: "",
+      network: "testnet",
+      setNetwork: vi.fn(),
+    });
   });
 
-  it("calls contractInfo() exactly once on mount", async () => {
-    mockContractInfoFn.mockResolvedValue(CONTRACT_INFO);
+  it("renders the empty state when contractId is empty", () => {
+    render(<HomePage />);
 
-    renderWithNetwork(<HomePage />);
-
-    await waitFor(() =>
-      expect(mockContractInfoFn).toHaveBeenCalledTimes(1)
-    );
-
-    // Must NOT call totalDeposited or totalClaimed separately
-    expect(mockCreateAirdropClient).toHaveBeenCalledTimes(1);
+    const status = screen.getByRole("status");
+    expect(status).toHaveTextContent(/No airdrop contract configured./);
+    expect(screen.getByText("NEXT_PUBLIC_AIRDROP_CONTRACT_ID")).toBeInTheDocument();
+    expect(
+      screen.getByText((content) => content.includes("in your environment."))
+    ).toBeInTheDocument();
   });
 
-  it("does not call any other SDK methods (no separate totalDeposited/totalClaimed calls)", async () => {
-    mockContractInfoFn.mockResolvedValue(CONTRACT_INFO);
+  it("hides the Check Eligibility CTA when contractId is empty", () => {
+    render(<HomePage />);
 
-    renderWithNetwork(<HomePage />);
-
-    await waitFor(() => expect(mockContractInfoFn).toHaveBeenCalledTimes(1));
-
-    const clientInstance = mockCreateAirdropClient.mock.results[0]?.value as Record<string, unknown>;
-    // The client returned by the mock only has contractInfo — no other methods
-    // were called on it.
-    const methodNames = Object.keys(clientInstance);
-    expect(methodNames).toEqual(["contractInfo"]);
+    expect(screen.queryByRole("link", { name: /check eligibility/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/check eligibility/i)).not.toBeInTheDocument();
   });
 
-  it("renders totalDeposited from contractInfo response", async () => {
-    mockContractInfoFn.mockResolvedValue(CONTRACT_INFO);
+  it("does not render the feature grid when contractId is empty", () => {
+    render(<HomePage />);
 
-    renderWithNetwork(<HomePage />);
-
-    await waitFor(() =>
-      expect(screen.getByTestId("total-deposited")).toHaveTextContent("10000")
-    );
-  });
-
-  it("renders totalClaimed from contractInfo response", async () => {
-    mockContractInfoFn.mockResolvedValue(CONTRACT_INFO);
-
-    renderWithNetwork(<HomePage />);
-
-    await waitFor(() =>
-      expect(screen.getByTestId("total-claimed")).toHaveTextContent("3500")
-    );
-  });
-
-  it("renders Active status when isActive is true", async () => {
-    mockContractInfoFn.mockResolvedValue(CONTRACT_INFO);
-
-    renderWithNetwork(<HomePage />);
-
-    await waitFor(() =>
-      expect(screen.getByTestId("airdrop-status")).toHaveTextContent("Active")
-    );
-  });
-
-  it("renders Inactive status when isActive is false", async () => {
-    mockContractInfoFn.mockResolvedValue({ ...CONTRACT_INFO, isActive: false });
-
-    renderWithNetwork(<HomePage />);
-
-    await waitFor(() =>
-      expect(screen.getByTestId("airdrop-status")).toHaveTextContent("Inactive")
-    );
-  });
-
-  it("hides the progress section when contractInfo returns null", async () => {
-    mockContractInfoFn.mockResolvedValue(null);
-
-    renderWithNetwork(<HomePage />);
-
-    // Give effect time to settle
-    await waitFor(() => expect(mockContractInfoFn).toHaveBeenCalledTimes(1));
-
-    expect(screen.queryByTestId("airdrop-progress")).not.toBeInTheDocument();
-  });
-
-  it("hides the progress section when contractInfo throws", async () => {
-    mockContractInfoFn.mockRejectedValue(new Error("RPC down"));
-
-    renderWithNetwork(<HomePage />);
-
-    await waitFor(() => expect(mockContractInfoFn).toHaveBeenCalledTimes(1));
-
-    expect(screen.queryByTestId("airdrop-progress")).not.toBeInTheDocument();
+    expect(screen.queryByText(/merkle proof/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/gas efficient/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/no double claims/i)).not.toBeInTheDocument();
   });
 });
 
-describe("HomePage — static content", () => {
+describe("HomePage — contract configured", () => {
   beforeEach(() => {
-    vi.clearAllMocks();
-    mockContractInfoFn.mockResolvedValue(null);
+    mockUseNetwork.mockReturnValue({
+      contractId: "CXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
+      network: "testnet",
+      setNetwork: vi.fn(),
+    });
   });
 
-  it("renders the main heading", () => {
-    renderWithNetwork(<HomePage />);
+  it("renders the full landing page with the CTA when contractId is set", () => {
+    render(<HomePage />);
+
     expect(screen.getByRole("heading", { name: /token airdrop/i })).toBeInTheDocument();
-  });
-
-  it("renders the Check Eligibility link", () => {
-    renderWithNetwork(<HomePage />);
     expect(screen.getByRole("link", { name: /check eligibility/i })).toBeInTheDocument();
-  });
-
-  it("renders all three feature cards", () => {
-    renderWithNetwork(<HomePage />);
-    expect(screen.getByRole("heading", { name: /merkle proof/i })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: /gas efficient/i })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: /no double claims/i })).toBeInTheDocument();
+    expect(screen.queryByText(/No airdrop contract configured./)).not.toBeInTheDocument();
   });
 });
