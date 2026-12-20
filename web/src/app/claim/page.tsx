@@ -36,6 +36,7 @@
 import { useState, useEffect, useRef } from "react";
 import QRCode from "qrcode";
 import { createAirdropClient, verifyProof, NETWORKS } from "@soroban-merkle-airdrop/sdk";
+import type { ContractInfo } from "@soroban-merkle-airdrop/sdk";
 import {
   getPublicKey,
   signTransaction,
@@ -131,6 +132,9 @@ const statusVar: Record<Status, string> = {
 
 export default function ClaimPage() {
   const { network, contractId } = useNetwork();
+
+  // Contract info (single RPC call on mount)
+  const [contractInfoData, setContractInfoData] = useState<ContractInfo | null>(null);
 
   // Wallet state — no secret key ever stored
   const [walletAddress, setWalletAddress] = useState("");
@@ -419,6 +423,16 @@ export default function ClaimPage() {
     try {
       if (!contractId) throw new Error("Airdrop contract not configured. Set NEXT_PUBLIC_AIRDROP_CONTRACT_ID.");
       const client = createAirdropClient({ ...NETWORKS[network], contractId });
+
+      // Refresh contract info if not yet loaded (re-uses the single call if
+      // already populated from the mount effect).
+      const info = contractInfoData ?? (await client.contractInfo());
+      if (info && !info.isActive) {
+        setStatus("error");
+        setMessage("The airdrop is currently inactive.");
+        return;
+      }
+
       const claimed = await client.isClaimed(walletAddress.trim());
       if (claimed) {
         setStatus("claimed");
@@ -430,6 +444,11 @@ export default function ClaimPage() {
           setStatus("not_eligible");
           setMessage("This address is not in the airdrop list.");
         } else {
+          const expiry = info?.expiration ?? null;
+          const expiryNote =
+            expiry !== null
+              ? ` Expires: ${new Date(Number(expiry) * 1000).toLocaleDateString()}.`
+              : "";
           setStatus("eligible");
           setMessage(`Eligible! Amount: ${entry.amount} tokens`);
           // #84: Build SEP-7 URI now that eligibility is confirmed

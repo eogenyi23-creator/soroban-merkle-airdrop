@@ -1,6 +1,6 @@
 /**
  * Minimal stub for @soroban-merkle-airdrop/sdk used in tests.
- * The actual implementation is mocked via vi.mock() in test files,
+ * The actual implementation is mocked via vi.mock() in each test file,
  * so this file just needs to export the right shape for TypeScript.
  */
 
@@ -26,6 +26,14 @@ export interface ClaimProof {
   address: string;
   amount: bigint;
   proof: string[];
+}
+
+export interface ContractInfo {
+  totalDeposited: bigint;
+  totalClaimed: bigint;
+  isActive: boolean;
+  merkleRoot: string | null;
+  expiration: bigint | null;
 }
 
 export interface AirdropClient {
