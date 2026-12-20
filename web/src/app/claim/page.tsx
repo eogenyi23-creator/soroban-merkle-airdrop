@@ -233,6 +233,14 @@ export default function ClaimPage() {
   // ── #78: Derived loading flag ──────────────────────────────────────────
   const isLoading = status === "checking" || status === "claiming";
 
+  // ── SEP-7: Render QR code when sep7Uri is ready ──────────────────────────
+  useEffect(() => {
+    if (!sep7Uri || !canvasRef.current) return;
+    QRCode.toCanvas(canvasRef.current, sep7Uri, { width: 200 }).catch(() => {
+      // Non-fatal: QR render failure is best-effort
+    });
+  }, [sep7Uri]);
+
   // ─── Connect Wallet (Freighter) ─────────────────────────────────────────────
 
   async function handleConnectWallet() {
@@ -443,6 +451,7 @@ export default function ClaimPage() {
         if (!entry) {
           setStatus("not_eligible");
           setMessage("This address is not in the airdrop list.");
+          setSep7Uri("");
         } else {
           const expiry = info?.expiration ?? null;
           const expiryNote =
@@ -457,6 +466,7 @@ export default function ClaimPage() {
       } else {
         setStatus("eligible");
         setMessage("Address not yet claimed. Load a merkle tree to proceed.");
+        setSep7Uri("");
       }
     } catch (err) {
       setStatus("error");
@@ -1149,6 +1159,51 @@ export default function ClaimPage() {
             )}
             {status === "claiming" ? "Claiming..." : "Claim with Freighter →"}
           </button>
+        )}
+
+        {/* ── SEP-7 QR panel (shown when eligible with a URI) ── */}
+        {status === "eligible" && sep7Uri && (
+          <div
+            data-testid="sep7-qr-panel"
+            style={{
+              marginTop: 16,
+              padding: "16px",
+              borderRadius: 8,
+              background: "#111",
+              border: "1px solid #333",
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              gap: 10,
+            }}
+          >
+            <p style={{ fontSize: 13, color: "#aaa", margin: 0 }}>
+              Scan with a Stellar wallet app to claim
+            </p>
+            <canvas
+              ref={canvasRef}
+              role="img"
+              aria-label="QR code for SEP-7 claim transaction — scan with a Stellar wallet app"
+              data-testid="sep7-qr-canvas"
+            />
+            {/* Visually-hidden description for screen readers */}
+            <span
+              style={{
+                position: "absolute",
+                width: 1,
+                height: 1,
+                padding: 0,
+                margin: -1,
+                overflow: "hidden",
+                clip: "rect(0,0,0,0)",
+                whiteSpace: "nowrap",
+                border: 0,
+              }}
+              data-testid="sep7-qr-sr-text"
+            >
+              {sep7Uri.length > 40 ? sep7Uri.slice(0, 40) + "…" : sep7Uri}
+            </span>
+          </div>
         )}
 
         {/* ── Success link ── */}
