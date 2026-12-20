@@ -287,7 +287,30 @@ export const statusCommand = new Command("status")
   .option("-a, --address <address>", "Check if a specific address has claimed")
   .option("--tree-url <url>", "Merkle tree JSON URL — distinguishes 'not in list' from 'not yet claimed'")
   .option("--json", "Output structured JSON instead of coloured text")
+  .option("--watch <interval>", "Re-poll every N seconds (0 = single run)", "0")
   .action(async (opts, cmd) => {
     const globalOpts = cmd.parent?.opts() ?? {};
-    await runStatusAction(opts, globalOpts);
+    const interval = parseInt(opts.watch ?? "0", 10);
+
+    if (interval <= 0) {
+      await runStatusAction(opts, globalOpts);
+      return;
+    }
+
+    // Watch mode: loop until SIGINT.
+    const run = async () => {
+      process.stdout.write("\x1Bc");
+      await runStatusAction(opts, globalOpts);
+    };
+
+    // Run once immediately, then repeat every `interval` seconds.
+    await run();
+    const timer = setInterval(run, interval * 1000);
+
+    // Stop cleanly on Ctrl+C.
+    process.on("SIGINT", () => {
+      clearInterval(timer);
+      console.log(chalk.gray("\nWatch stopped."));
+      process.exit(0);
+    });
   });
