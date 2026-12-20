@@ -25,6 +25,7 @@ const {
   mockIsConnected,
   mockGetPublicKey,
   mockSignTransaction,
+  mockExpirationFn,
 } = vi.hoisted(() => ({
   mockIsClaimedFn: vi.fn<() => Promise<boolean>>(),
   mockBuildClaimTransactionFn: vi.fn<() => Promise<string>>(),
@@ -35,6 +36,12 @@ const {
   mockIsConnected: vi.fn<() => Promise<boolean>>(),
   mockGetPublicKey: vi.fn<() => Promise<string>>(),
   mockSignTransaction: vi.fn<() => Promise<string>>(),
+  mockExpirationFn: vi.fn<() => Promise<bigint>>(),
+}));
+
+// ─── QRCode mock (jsdom has no canvas support) ───────────────────────────────
+vi.mock("qrcode", () => ({
+  default: { toCanvas: vi.fn().mockResolvedValue(undefined) },
 }));
 
 // ─── SDK mock ─────────────────────────────────────────────────────────────────
@@ -43,6 +50,7 @@ vi.mock("@soroban-merkle-airdrop/sdk", () => ({
     isClaimed: mockIsClaimedFn,
     buildClaimTransaction: mockBuildClaimTransactionFn,
     submitSignedTransaction: mockSubmitSignedTransactionFn,
+    expiration: mockExpirationFn,
   })),
   verifyProof: mockVerifyProof,
   NETWORKS: {
@@ -108,6 +116,7 @@ describe("ClaimPage — accessibility audit (#80)", () => {
     vi.clearAllMocks();
     mockIsConnected.mockResolvedValue(true);
     mockGetPublicKey.mockResolvedValue(ELIGIBLE_ADDRESS);
+    mockExpirationFn.mockResolvedValue(BigInt(9999999999));
   });
 
   it("has no axe violations on initial render", async () => {
@@ -122,6 +131,7 @@ describe("ClaimPage — wallet connection", () => {
     vi.clearAllMocks();
     mockIsConnected.mockResolvedValue(true);
     mockGetPublicKey.mockResolvedValue(ELIGIBLE_ADDRESS);
+    mockExpirationFn.mockResolvedValue(BigInt(9999999999));
   });
 
   it("shows Connect Wallet button initially", () => {
@@ -161,6 +171,7 @@ describe("ClaimPage — eligible flow", () => {
     mockGetPublicKey.mockResolvedValue(ELIGIBLE_ADDRESS);
     mockIsClaimedFn.mockResolvedValue(false);
     mockVerifyProof.mockReturnValue(true);
+    mockExpirationFn.mockResolvedValue(BigInt(9999999999));
   });
 
   it("shows eligible status and Claim Tokens button", async () => {
@@ -183,6 +194,7 @@ describe("ClaimPage — not eligible flow", () => {
     mockIsConnected.mockResolvedValue(true);
     mockGetPublicKey.mockResolvedValue(INELIGIBLE_ADDRESS);
     mockIsClaimedFn.mockResolvedValue(false);
+    mockExpirationFn.mockResolvedValue(BigInt(9999999999));
   });
 
   it("shows not eligible message when address is not in tree", async () => {
@@ -205,6 +217,7 @@ describe("ClaimPage — already claimed flow", () => {
     mockIsConnected.mockResolvedValue(true);
     mockGetPublicKey.mockResolvedValue(ELIGIBLE_ADDRESS);
     mockIsClaimedFn.mockResolvedValue(true); // already claimed on-chain
+    mockExpirationFn.mockResolvedValue(BigInt(9999999999));
   });
 
   it("shows already claimed message", async () => {
@@ -233,6 +246,7 @@ describe("ClaimPage — successful claim flow", () => {
       txHash: "abc123txhash",
       amount: 1000n,
     });
+    mockExpirationFn.mockResolvedValue(BigInt(9999999999));
   });
 
   it("shows success message and Stellar Expert link", async () => {
@@ -276,6 +290,7 @@ describe("ClaimPage — claim error flow", () => {
     mockIsClaimedFn.mockResolvedValue(false);
     mockVerifyProof.mockReturnValue(true);
     mockBuildClaimTransactionFn.mockRejectedValue(new Error("Contract invocation failed"));
+    mockExpirationFn.mockResolvedValue(BigInt(9999999999));
   });
 
   it("shows error message when claim fails", async () => {
@@ -316,6 +331,7 @@ describe("ClaimPage — check error flow", () => {
     mockIsConnected.mockResolvedValue(true);
     mockGetPublicKey.mockResolvedValue(ELIGIBLE_ADDRESS);
     mockIsClaimedFn.mockRejectedValue(new Error("RPC unavailable"));
+    mockExpirationFn.mockResolvedValue(BigInt(9999999999));
   });
 
   it("shows error when eligibility check fails", async () => {
@@ -327,5 +343,63 @@ describe("ClaimPage — check error flow", () => {
     await waitFor(() =>
       expect(screen.getByTestId("status-message")).toHaveTextContent(/rpc unavailable/i)
     );
+  });
+});
+
+// ─── Issue #516: SEP-7 QR code accessibility ────────────────────────────────
+
+describe("ClaimPage — SEP-7 QR code accessibility (#516)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockIsConnected.mockResolvedValue(true);
+    mockGetPublicKey.mockResolvedValue(ELIGIBLE_ADDRESS);
+    mockIsClaimedFn.mockResolvedValue(false);
+    mockVerifyProof.mockReturnValue(true);
+    mockExpirationFn.mockResolvedValue(BigInt(9999999999));
+  });
+
+  async function reachEligibleState() {
+    renderWithNetwork(<ClaimPage />);
+    await connectWallet();
+    await pasteTree();
+    await userEvent.click(screen.getByRole("button", { name: /check eligibility/i }));
+    await waitFor(() =>
+      expect(screen.getByTestId("status-message")).toHaveTextContent(/eligible/i)
+    );
+  }
+
+  it("renders the SEP-7 QR panel when eligible", async () => {
+    await reachEligibleState();
+    expect(screen.getByTestId("sep7-qr-panel")).toBeInTheDocument();
+  });
+
+  it("canvas has role='img'", async () => {
+    await reachEligibleState();
+    const canvas = screen.getByTestId("sep7-qr-canvas");
+    expect(canvas).toHaveAttribute("role", "img");
+  });
+
+  it("canvas has aria-label describing the QR code purpose", async () => {
+    await reachEligibleState();
+    const canvas = screen.getByTestId("sep7-qr-canvas");
+    expect(canvas).toHaveAttribute(
+      "aria-label",
+      "QR code for SEP-7 claim transaction — scan with a Stellar wallet app"
+    );
+  });
+
+  it("screen reader text is present and truncated to 40 chars + ellipsis", async () => {
+    await reachEligibleState();
+    const srText = screen.getByTestId("sep7-qr-sr-text");
+    expect(srText).toBeInTheDocument();
+    // The visually-hidden span should contain the truncated URI
+    const text = srText.textContent ?? "";
+    expect(text.length).toBeLessThanOrEqual(42); // 40 chars + "…" (3 bytes) counts as 1 char + possible shorter URI
+    expect(text).toMatch(/web\+stellar:/i);
+  });
+
+  it("does not show the QR panel when status is not eligible", () => {
+    renderWithNetwork(<ClaimPage />);
+    expect(screen.queryByTestId("sep7-qr-panel")).not.toBeInTheDocument();
   });
 });
