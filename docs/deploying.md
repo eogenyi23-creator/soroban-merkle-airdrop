@@ -144,6 +144,41 @@ stellar contract invoke --network testnet --id "$CONTRACT_ID" \
 
 ---
 
+## Claiming Tokens
+
+Recipients claim tokens using the CLI. Use `--verify-only` to check proof validity without submitting a transaction, or `--dry-run` to simulate the transaction and inspect the estimated fee before committing.
+
+```bash
+# Verify proof locally and against the on-chain root (no transaction submitted)
+merkle-airdrop claim \
+  --network testnet \
+  --contract-id "$CONTRACT_ID" \
+  --tree merkle-tree.json \
+  --address GABC... \
+  --verify-only
+
+# Simulate the claim transaction and show fee estimate (no transaction submitted)
+merkle-airdrop claim \
+  --network testnet \
+  --contract-id "$CONTRACT_ID" \
+  --tree merkle-tree.json \
+  --address GABC... \
+  --secret-key SABC... \
+  --dry-run
+
+# Submit the claim transaction
+merkle-airdrop claim \
+  --network testnet \
+  --contract-id "$CONTRACT_ID" \
+  --tree merkle-tree.json \
+  --address GABC... \
+  --secret-key SABC...
+```
+
+> **Tip:** pass `STELLAR_SECRET_KEY` as an environment variable instead of `--secret-key` to avoid the key appearing in shell history.
+
+---
+
 ## Mainnet Checklist
 
 Deploying to mainnet involves real funds. Work through each item before proceeding.
@@ -155,6 +190,7 @@ Deploying to mainnet involves real funds. Work through each item before proceedi
 - [ ] **Double-check total_amount.** It must match the sum of all allocations exactly. Excess tokens are locked until `reclaim()` is called after expiration.
 - [ ] **Secure the deployer keypair.** After `initialize`, the `admin` address controls `set_active`, `transfer_admin`, and `reclaim`. Store the key in a hardware wallet or multi-sig.
 - [ ] **Verify the token address.** Confirm the SEP-41 token contract address is the correct asset on mainnet.
+- [ ] **Plan for state TTL.** Contract storage archives after ~2 years without a single invocation, and archived `Claimed` entries can allow double claims. Keep the claim window short, monitor TTL on Stellar Expert, and call `restore` if state archives — see [State Archival and TTL Management](#state-archival-and-ttl-management).
 
 Once ready, follow the same steps as the testnet quickstart but with `--network mainnet`:
 
@@ -212,11 +248,37 @@ The repository ships a manual GitHub Actions workflow at `.github/workflows/depl
 
 Add your deployer secret key as a repository secret named `DEPLOYER_SECRET_KEY` (Settings → Secrets and variables → Actions).
 
+### Environments and the mainnet approval gate
+
+The workflow uses [GitHub Actions environments](https://docs.github.com/en/actions/deployment/targeting-different-environments/using-environments-for-deployment) to enforce a human-approval step before any mainnet deployment.
+
+| Environment | Approval required | Purpose |
+|---|---|---|
+| `testnet` | No | Automated testnet deploys — runs immediately |
+| `mainnet` | **Yes** | Requires at least one reviewer to approve before the job starts |
+
+**One-time setup (do this before your first mainnet deploy):**
+
+1. In your repository go to **Settings → Environments**.
+2. Click **New environment** and name it exactly `mainnet`.
+3. Under **Deployment protection rules**, enable **Required reviewers** and add
+   one or more GitHub users or teams who are authorised to approve mainnet deploys.
+4. Optionally set a **Wait timer** (e.g. 5 minutes) to give reviewers time to notice
+   the pending deployment.
+5. Repeat steps 2–4 to create a `testnet` environment — leave it with **no** required
+   reviewers so testnet deploys continue to run automatically.
+
+> If the `mainnet` environment does not exist the deploy job will still run, but
+> without any approval gate. Always configure the environment before the first
+> mainnet use.
+
 ### Running the workflow
 
 1. Go to **Actions → Deploy Contract → Run workflow**.
 2. Select the target network, fill in all inputs, and click **Run workflow**.
-3. The workflow prints the final `Contract ID` and `WASM hash` in the job summary.
+3. **Mainnet only:** the job will pause at the environment gate. An authorised
+   reviewer must open the workflow run and click **Review deployments → Approve**.
+4. The workflow prints the final `Contract ID` and `WASM hash` in the job summary.
 
 ### What the workflow does
 
@@ -227,6 +289,31 @@ Add your deployer secret key as a repository secret named `DEPLOYER_SECRET_KEY` 
 5. Uploads the WASM and captures the hash.
 6. Deploys the contract and captures the contract ID.
 7. Calls `initialize` with all provided inputs including `--expiration`.
+
+---
+
+## State Archival and TTL Management
+
+Soroban charges rent for on-chain storage through a **time-to-live (TTL)** counter attached to every ledger entry. Each entry carries a TTL measured in **ledger sequences**, not wall-clock time: when the TTL reaches zero the entry is **archived** — removed from live state and kept only in colder storage — and the contract becomes inaccessible until someone pays to restore it.
+
+Key facts for airdrop operators:
+
+* **Ledger sequence vs real time.** The network closes a ledger roughly every 5 seconds, so TTLs convert to calendar time at ~17,280 ledgers per day. A TTL of 12,614,400 ledgers is about 730 days.
+* **Default TTL: ~2 years.** This contract sets both its instance storage and its per-claimant entries to 12,614,400 ledgers (≈ 2 years at 5 s per ledger), counted from the moment each entry is written.
+* **How the TTL is refreshed.** Every contract invocation re-extends the instance TTL back to the ~2-year maximum — including all read queries (`merkle_root`, `is_active`, `is_claimed`, `total_deposited`, `expiration`, `admin`, `token`) as well as `claim`/`batch_claim` and `initialize`. The extension happens when the remaining TTL has fallen below half of the maximum, which is the normal Soroban rent-cheapening pattern. In practice, any periodic activity — claims, status checks from your monitoring, or the CLI `merkle-airdrop status` command — keeps the contract alive. A completely dormant airdrop, with no invocation for ~2 years, will be archived.
+* **Recovery via `restore()`.** If the contract's storage is archived, all claims and admin calls fail until it is restored. Anyone can call `restore` — no admin authentication is required, and the caller only pays the fee:
+
+  ```bash
+  stellar contract invoke \
+    --network <testnet|mainnet> \
+    --source <any-funded-key> \
+    --id "$CONTRACT_ID" \
+    -- restore
+  ```
+
+  This extends the instance TTL back to the ~2-year maximum and returns the contract to normal operation. The token balance held by the contract is unaffected by archival of the airdrop contract's own storage.
+* **Per-claimant `Claimed` entries have their own TTL — double-claim risk.** Each `Claimed(address)` marker is a separate persistent ledger entry with its own ~2-year TTL. If one of these entries archives while the airdrop is still live, the contract can no longer see that the address already claimed: `is_claimed` returns `false` and a second `claim` for the same allocation would succeed, paying the claimant twice out of the contract's remaining balance. The contract mitigates this — every `claim`, `batch_claim`, and `is_claimed` call refreshes the TTL of the `Claimed` entry it touches — but an entry that goes untouched for ~2 years can still archive. Keep the airdrop's claim window well under the TTL, or wind the airdrop down (reclaim after expiration) before entries start expiring.
+* **Recommendation: monitor and restore proactively.** Track the contract's TTL and archived-entry status on [Stellar Expert](https://stellar.expert) (contract page → storage/archival info) or via your own RPC polling of the contract's ledger entry metadata. If state shows as archived or the TTL is approaching zero during a long-running airdrop, invoke `restore` (for the instance) and re-run claims/status queries (for `Claimed` entries) to bring the TTLs back to the ~2-year maximum.
 
 ---
 
@@ -282,3 +369,5 @@ stellar contract invoke --network testnet --id "$CONTRACT_ID" -- restore
 ```
 
 Anyone can call `restore` — no admin auth required.
+
+See [State Archival and TTL Management](#state-archival-and-ttl-management) for the full picture, including the per-claimant `Claimed` entry TTL and the double-claim risk it carries.

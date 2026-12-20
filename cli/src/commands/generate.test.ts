@@ -8,6 +8,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { Keypair } from "@stellar/stellar-sdk";
 import { mkdtemp, readFile, rm } from "fs/promises";
 import { join } from "path";
 import { tmpdir } from "os";
@@ -16,7 +17,7 @@ import { writeFile } from "fs/promises";
 // ── helpers ──────────────────────────────────────────────────────────────────
 
 /** Well-known valid Stellar G-addresses (public-key strkeys, 56 chars). */
-const ADDR_A = "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN";
+const ADDR_A = "GBTL47RTFR5EKMZSXWOQU735WBK7LRPPDIDK3JTNTCZZ7NUBBRDTVSK2";
 const ADDR_B = "GAYOLLLUIZE4DZMBB2ZBKGBUBZLIOYU6XFLW37GBP2VZD3ABNXCW4BVA";
 
 /** Build a minimal two-entry CSV string. */
@@ -24,17 +25,23 @@ function twoEntryCsv(): string {
   return `${ADDR_A},1000\n${ADDR_B},500\n`;
 }
 
+/**
+ * A well-known valid C... contract strkey used as the domain-separation
+ * contract id for every generate invocation (required since Issue #50).
+ */
+const CONTRACT_ID = "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM";
+
 /** Build a CSV with `n` unique addresses and amounts 1..n. */
 function largeEntryCsv(n: number): string {
+  // Since Issue #25 every address is validated as a real Stellar strkey, so
+  // fabricated keys fail — generate real Keypairs instead.
   const lines: string[] = [];
-  for (let i = 0; i < n; i++) {
-    // Build a 56-char G-address by embedding a zero-padded 4-digit index at
-    // the end. The SDK only requires non-empty unique strings for addresses in
-    // the test context — it does not validate Stellar strkey format.
-    const suffix = String(i).padStart(4, "0");             // 4 chars, unique up to 9999
-    const base = `G${"A".repeat(56 - 1 - suffix.length)}`; // 1 + 51 = 52 chars
-    const addr = base + suffix;                             // exactly 56 chars
-    lines.push(`${addr},${i + 1}`);
+  const seen = new Set<string>();
+  while (seen.size < n) {
+    const kp = Keypair.random();
+    if (seen.has(kp.publicKey())) continue;
+    seen.add(kp.publicKey());
+    lines.push(`${kp.publicKey()},${seen.size}`);
   }
   return lines.join("\n") + "\n";
 }
@@ -70,7 +77,16 @@ async function runGenerate(
   try {
     // Commander's parseAsync expects process.argv format: [node, script, ...args]
     await generateCommand.parseAsync(
-      ["node", "merkle-airdrop", "--input", inputPath, "--output", outputPath],
+      [
+        "node",
+        "merkle-airdrop",
+        "--input",
+        inputPath,
+        "--output",
+        outputPath,
+        "--contract-id",
+        CONTRACT_ID,
+      ],
       { from: "user" }
     );
   } catch (err) {
@@ -196,18 +212,18 @@ describe("generate command", () => {
     expect(exitCode).toBe(1);
   });
 
-  // ── 7. Zero-amount entry is accepted ──────────────────────────────────────
+  // ── 7. Zero-amount entry is rejected (Issue #25 validation) ──────────────
 
-  it("accepts an entry with zero amount", async () => {
+  it("exits with code 1 when an amount is zero", async () => {
     const csv = `${ADDR_A},0\n${ADDR_B},500\n`;
     await writeFile(inputFile, csv);
 
     const { exitCode } = await runGenerate(inputFile, outputFile);
 
-    expect(exitCode).toBeUndefined();
+    expect(exitCode).toBe(1);
 
-    const output = JSON.parse(await readFile(outputFile, "utf-8"));
-    expect(output.proofs[ADDR_A].amount).toBe("0");
+    // No output file should have been written.
+    await expect(readFile(outputFile, "utf-8")).rejects.toThrow();
   });
 
   // ── 8. Missing --input flag → exits with code 1 ──────────────────────────
@@ -330,3 +346,263 @@ describe("generate command", () => {
     expect(parsed.root).toBeTruthy();
   });
 });
+
+// ── Issue #567: --format json input flag ─────────────────────────────────────
+
+/** Valid Stellar G-addresses for use in JSON input tests. */
+const JSON_ADDR_A = "GAYOLLLUIZE4DZMBB2ZBKGBUBZLIOYU6XFLW37GBP2VZD3ABNXCW4BVA";
+const JSON_ADDR_B = "GBTL47RTFR5EKMZSXWOQU735WBK7LRPPDIDK3JTNTCZZ7NUBBRDTVSK2";
+
+/**
+ * Run the generate command with an explicit --format flag.
+ * Returns the exit code the command would have produced, or undefined for success.
+ */
+async function runGenerateWithFormat(
+  inputPath: string,
+  outputPath: string,
+  format: "csv" | "json"
+): Promise<{ exitCode: number | undefined }> {
+  const { makeGenerateCommand } = await import("./generate.js");
+  const cmd = makeGenerateCommand();
+
+  // A well-known valid C... contract address (56-char strkey).
+  const CONTRACT_ID = "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM";
+
+  let capturedCode: number | undefined;
+  const exitSpy = vi
+    .spyOn(process, "exit")
+    .mockImplementation((code?: number | string | null) => {
+      capturedCode = typeof code === "number" ? code : 1;
+      throw new Error(`process.exit(${capturedCode})`);
+    });
+
+  vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+
+  try {
+    await cmd.parseAsync(
+      [
+        "node",
+        "merkle-airdrop",
+        "--input",
+        inputPath,
+        "--output",
+        outputPath,
+        "--contract-id",
+        CONTRACT_ID,
+        "--format",
+        format,
+      ],
+      { from: "user" }
+    );
+  } catch {
+    // Swallow — capturedCode already set.
+  } finally {
+    exitSpy.mockRestore();
+    vi.spyOn(process.stderr, "write").mockRestore();
+    vi.spyOn(process.stdout, "write").mockRestore();
+  }
+
+  return { exitCode: capturedCode };
+}
+
+describe("generate command — Issue #567: --format json", () => {
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "merkle-airdrop-json-test-"));
+    inputFile = join(tmpDir, "input.json");
+    outputFile = join(tmpDir, "output.json");
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  // ── 1. Happy path: 2-entry JSON ──────────────────────────────────────────
+
+  it("generates valid output for a 2-entry JSON array with string amounts", async () => {
+    const data = JSON.stringify([
+      { address: JSON_ADDR_A, amount: "1000" },
+      { address: JSON_ADDR_B, amount: "500" },
+    ]);
+    await writeFile(inputFile, data);
+
+    const { exitCode } = await runGenerateWithFormat(inputFile, outputFile, "json");
+
+    expect(exitCode).toBeUndefined();
+
+    const output = JSON.parse(await readFile(outputFile, "utf-8"));
+    expect(output.totalEntries).toBe(2);
+    expect(typeof output.root).toBe("string");
+    expect(output.root).toHaveLength(64);
+    expect(output.totalAmount).toBe("1500");
+    expect(output.proofs[JSON_ADDR_A]).toBeDefined();
+    expect(output.proofs[JSON_ADDR_B]).toBeDefined();
+  });
+
+  // ── 2. Number amounts are accepted ──────────────────────────────────────
+
+  it("accepts numeric amounts in the JSON input", async () => {
+    const data = JSON.stringify([
+      { address: JSON_ADDR_A, amount: 2000 },
+      { address: JSON_ADDR_B, amount: 1000 },
+    ]);
+    await writeFile(inputFile, data);
+
+    const { exitCode } = await runGenerateWithFormat(inputFile, outputFile, "json");
+
+    expect(exitCode).toBeUndefined();
+
+    const output = JSON.parse(await readFile(outputFile, "utf-8"));
+    expect(output.totalAmount).toBe("3000");
+  });
+
+  // ── 3. Invalid address → exit 1 ─────────────────────────────────────────
+
+  it("exits with code 1 when a JSON entry has an invalid Stellar address", async () => {
+    const data = JSON.stringify([
+      { address: "not-a-stellar-address", amount: "1000" },
+      { address: JSON_ADDR_B, amount: "500" },
+    ]);
+    await writeFile(inputFile, data);
+
+    const { exitCode } = await runGenerateWithFormat(inputFile, outputFile, "json");
+
+    expect(exitCode).toBe(1);
+  });
+
+  // ── 4. Non-numeric amount → exit 1 ──────────────────────────────────────
+
+  it("exits with code 1 when a JSON entry has a non-numeric amount", async () => {
+    const data = JSON.stringify([
+      { address: JSON_ADDR_A, amount: "not-a-number" },
+    ]);
+    await writeFile(inputFile, data);
+
+    const { exitCode } = await runGenerateWithFormat(inputFile, outputFile, "json");
+
+    expect(exitCode).toBe(1);
+  });
+
+  // ── 5. Zero amount → exit 1 ─────────────────────────────────────────────
+
+  it("exits with code 1 when a JSON entry has a zero amount", async () => {
+    const data = JSON.stringify([
+      { address: JSON_ADDR_A, amount: "0" },
+    ]);
+    await writeFile(inputFile, data);
+
+    const { exitCode } = await runGenerateWithFormat(inputFile, outputFile, "json");
+
+    expect(exitCode).toBe(1);
+  });
+
+  // ── 6. Missing address field → exit 1 ───────────────────────────────────
+
+  it("exits with code 1 when a JSON entry is missing the address field", async () => {
+    const data = JSON.stringify([{ amount: "1000" }]);
+    await writeFile(inputFile, data);
+
+    const { exitCode } = await runGenerateWithFormat(inputFile, outputFile, "json");
+
+    expect(exitCode).toBe(1);
+  });
+
+  // ── 7. Non-array JSON → exit 1 ──────────────────────────────────────────
+
+  it("exits with code 1 when the JSON input is not an array", async () => {
+    const data = JSON.stringify({ address: JSON_ADDR_A, amount: "1000" });
+    await writeFile(inputFile, data);
+
+    const { exitCode } = await runGenerateWithFormat(inputFile, outputFile, "json");
+
+    expect(exitCode).toBe(1);
+  });
+
+  // ── 8. Invalid JSON → exit 1 ────────────────────────────────────────────
+
+  it("exits with code 1 when the input file is not valid JSON", async () => {
+    await writeFile(inputFile, "this is not json { broken");
+
+    const { exitCode } = await runGenerateWithFormat(inputFile, outputFile, "json");
+
+    expect(exitCode).toBe(1);
+  });
+
+  // ── 9. Unknown --format value → exit 1 ──────────────────────────────────
+
+  it("exits with code 1 when an unknown --format value is passed", async () => {
+    const { makeGenerateCommand } = await import("./generate.js");
+    const cmd = makeGenerateCommand();
+
+    let capturedCode: number | undefined;
+    const exitSpy = vi
+      .spyOn(process, "exit")
+      .mockImplementation((code?: number | string | null) => {
+        capturedCode = typeof code === "number" ? code : 1;
+        throw new Error(`process.exit(${capturedCode})`);
+      });
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+
+    await writeFile(inputFile, "{}");
+
+    try {
+      await cmd.parseAsync(
+        ["node", "merkle-airdrop", "--input", inputFile, "--output", outputFile, "--format", "xml"],
+        { from: "user" }
+      );
+    } catch {
+      // expected
+    } finally {
+      exitSpy.mockRestore();
+      vi.spyOn(process.stderr, "write").mockRestore();
+      vi.spyOn(process.stdout, "write").mockRestore();
+    }
+
+    expect(capturedCode).toBe(1);
+  });
+
+  // ── 10. Default --format is csv (existing behaviour preserved) ──────────
+
+  it("continues to work with CSV input when --format is not specified", async () => {
+    // Use valid addresses for the CSV test within this describe block.
+    const csvContent = `${JSON_ADDR_A},1000\n${JSON_ADDR_B},500\n`;
+    const csvFile = join(tmpDir, "input.csv");
+    await writeFile(csvFile, csvContent);
+
+    const { exitCode } = await runGenerateWithFormat(csvFile, outputFile, "csv");
+
+    expect(exitCode).toBeUndefined();
+
+    const output = JSON.parse(await readFile(outputFile, "utf-8"));
+    expect(output.totalEntries).toBe(2);
+  });
+
+  // ── 11. Same Merkle root for equivalent CSV and JSON inputs ─────────────
+
+  it("produces the same Merkle root for equivalent CSV and JSON inputs", async () => {
+    const csvFile = join(tmpDir, "input.csv");
+    const csvOutputFile = join(tmpDir, "output-csv.json");
+    const jsonInputFile = join(tmpDir, "input-data.json");
+    const jsonOutputFile = join(tmpDir, "output-json.json");
+
+    const csvContent = `${JSON_ADDR_A},1000\n${JSON_ADDR_B},500\n`;
+    await writeFile(csvFile, csvContent);
+    await writeFile(
+      jsonInputFile,
+      JSON.stringify([
+        { address: JSON_ADDR_A, amount: "1000" },
+        { address: JSON_ADDR_B, amount: "500" },
+      ])
+    );
+
+    await runGenerateWithFormat(csvFile, csvOutputFile, "csv");
+    await runGenerateWithFormat(jsonInputFile, jsonOutputFile, "json");
+
+    const csvOut = JSON.parse(await readFile(csvOutputFile, "utf-8"));
+    const jsonOut = JSON.parse(await readFile(jsonOutputFile, "utf-8"));
+
+    expect(csvOut.root).toBe(jsonOut.root);
+  });
+});
+

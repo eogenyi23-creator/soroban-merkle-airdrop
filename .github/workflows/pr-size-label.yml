@@ -1,0 +1,66 @@
+name: PR Size Label
+# Automatically applies a size/XS – size/XL label to every pull request based
+# on total lines changed (additions + deletions).
+#
+# Thresholds:
+#   XS  ≤ 10 lines
+#   S   ≤ 50 lines
+#   M   ≤ 150 lines
+#   L   ≤ 500 lines
+#   XL  > 500 lines
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    paths: [".github/workflows/pr-size-label.yml"]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: codelytv/pr-size-labeler@v1
+        with:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          xs_max_size: 10
+          s_max_size: 50
+          m_max_size: 150
+          l_max_size: 500
+
+  # Keep the size/XS…size/XL labels present so the labeler always has a
+  # target to write to, even on repositories (or forks) where the labels
+  # have not been created manually. Runs only when this workflow file
+  # itself changes, so it costs nothing on ordinary pushes.
+  ensure-labels:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const labels = [
+              { name: "size/XS", color: "0e8a16", description: "PR changes up to 10 lines" },
+              { name: "size/S", color: "c2e0c6", description: "PR changes 11 to 50 lines" },
+              { name: "size/M", color: "fbca04", description: "PR changes 51 to 150 lines" },
+              { name: "size/L", color: "d93f0b", description: "PR changes 151 to 500 lines" },
+              { name: "size/XL", color: "b60205", description: "PR changes more than 500 lines" },
+            ];
+            for (const label of labels) {
+              try {
+                await github.rest.issues.createLabel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  name: label.name,
+                  color: label.color,
+                  description: label.description,
+                });
+              } catch (error) {
+                // 422 = the label already exists; anything else is real.
+                if (error.status !== 422) throw error;
+              }
+            }
