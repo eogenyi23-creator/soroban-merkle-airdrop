@@ -191,6 +191,12 @@ Commands:
 Global options:
   -n, --network <network>      testnet | mainnet  [default: testnet]
   --contract-id <id>           Airdrop contract address
+
+status options:
+  -a, --address <address>      Check if a specific address has claimed
+  --json                       Output structured JSON instead of coloured text
+  --watch <interval>           Re-poll every N seconds; 0 (default) runs once and exits
+                               Example: merkle-airdrop status --watch 5
 ```
 
 ## How the Merkle Proof Works

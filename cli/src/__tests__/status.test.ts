@@ -441,3 +441,33 @@ describe("status command — Issue #67: --json output flag", () => {
     expect(parsed).not.toHaveProperty("claimed");
   });
 });
+
+// ─── Issue #513: --watch option parsing ──────────────────────────────────────
+
+describe("status command — Issue #513: --watch option", () => {
+  it("statusCommand has a --watch option defined", async () => {
+    // Import the Commander command object and verify the option is registered.
+    const { statusCommand } = await import("../commands/status.js");
+    const watchOpt = statusCommand.options.find((o) => o.long === "--watch");
+    expect(watchOpt).toBeDefined();
+    expect(watchOpt?.description).toMatch(/re-poll|interval|seconds/i);
+  });
+
+  it("--watch defaults to '0' (single run)", async () => {
+    const { statusCommand } = await import("../commands/status.js");
+    const watchOpt = statusCommand.options.find((o) => o.long === "--watch");
+    expect(watchOpt?.defaultValue).toBe("0");
+  });
+
+  it("--watch 0 runs once and does not loop", async () => {
+    // runStatusAction is called once for --watch 0 (the default single-run path).
+    mockClient.isActive.mockResolvedValue(true);
+    mockClient.merkleRoot.mockResolvedValue(MERKLE_ROOT);
+    mockClient.totalDeposited.mockResolvedValue(0n);
+    mockClient.expiration.mockResolvedValue(null);
+
+    const { lines } = await run({}, { contractId: CONTRACT_ID });
+    // Should produce output — proves runStatusAction ran
+    expect(lines.join("\n")).toContain(CONTRACT_ID);
+  });
+});
