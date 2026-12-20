@@ -1,6 +1,11 @@
 blank_issues_enabled: false
 
 contact_links:
+  - name: Q&A and usage questions
+    url: https://github.com/eogenyi23-creator/soroban-merkle-airdrop/discussions
+    about: >
+      Ask usage questions in Discussions, not Issues. Use the Q&A category
+      for questions like "how do I verify a proof?" or "what does this error mean?".
   - name: Security vulnerability
     url: https://github.com/eogenyi23-creator/soroban-merkle-airdrop/blob/main/SECURITY.md
     about: >
