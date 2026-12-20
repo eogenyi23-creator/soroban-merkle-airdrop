@@ -49,7 +49,9 @@ soroban-merkle-airdrop/
 │       │   ├── generate.ts     # Build tree from CSV → JSON
 │       │   ├── claim.ts        # Submit claim transaction
 │       │   ├── status.ts       # Query contract status
-│       │   └── deploy.ts       # Deploy guidance
+│       │   ├── deploy.ts       # Deploy + initialise via Stellar SDK
+│       │   ├── pause.ts        # pause / unpause (admin)
+│       │   └── reclaim.ts      # Reclaim unclaimed tokens (admin)
 │       └── index.ts
 ├── web/                        # Next.js claim frontend
 │   └── src/app/
@@ -57,7 +59,9 @@ soroban-merkle-airdrop/
 │       └── claim/page.tsx      # Check eligibility + claim UI
 ├── docs/
 │   ├── architecture.md
+│   ├── ARCHITECTURE_DECISIONS.md
 │   ├── deploying.md
+│   ├── faq.md
 │   └── contributing.md
 └── .github/workflows/
     ├── ci.yml                  # Build + test on every push
@@ -77,10 +81,11 @@ Or browse the source directly:
 - [`sdk/src/client.ts`](sdk/src/client.ts) — `createAirdropClient` (RPC client)
 - [`sdk/src/types.ts`](sdk/src/types.ts) — all types, interfaces, and error classes
 
-## Example Script
+## Example Scripts
 
-A runnable end-to-end workflow is in [`examples/full-workflow.ts`](examples/full-workflow.ts).
-It builds a 3-entry Merkle tree, verifies all proofs, and submits (or prints) a claim transaction:
+### End-to-end claim workflow
+
+[`examples/full-workflow.ts`](examples/full-workflow.ts) builds a 3-entry Merkle tree, verifies all proofs, and submits (or prints) a claim transaction:
 
 ```bash
 # Dry-run — no keys required, prints the unsigned transaction XDR
@@ -89,6 +94,29 @@ DRY_RUN=1 npx ts-node examples/full-workflow.ts
 # Live claim against testnet
 CONTRACT_ID=C... SECRET_KEY=S... npx ts-node examples/full-workflow.ts
 ```
+
+### Contract event streaming
+
+[`examples/event-stream.ts`](examples/event-stream.ts) connects to the Soroban RPC server and polls for events emitted by the airdrop contract. It decodes `claimed`, `init`, `reclaimed`, and `paused` events and prints each one with a timestamp, address, and token amount — useful for building dashboards or notification systems.
+
+```bash
+# Stream events from testnet (polls every 5 s by default)
+CONTRACT_ID=C... npx ts-node examples/event-stream.ts
+
+# Stream from a specific ledger, on mainnet, with a custom poll interval
+CONTRACT_ID=C... NETWORK=mainnet START_LEDGER=12345678 POLL_INTERVAL=3000 \
+  npx ts-node examples/event-stream.ts
+```
+
+Available environment variables for the event streamer:
+
+| Variable | Default | Description |
+|---|---|---|
+| `CONTRACT_ID` | — | Deployed airdrop contract address (required) |
+| `NETWORK` | `testnet` | `testnet` or `mainnet` |
+| `START_LEDGER` | latest − 1 | Ledger sequence to start streaming from |
+| `POLL_INTERVAL` | `5000` | Polling interval in milliseconds |
+| `MAX_PAGES` | unlimited | Stop after this many poll iterations |
 
 ## SDK Installation
 
@@ -100,11 +128,16 @@ npm install @soroban-merkle-airdrop/sdk
 pnpm add @soroban-merkle-airdrop/sdk
 ```
 
+For a full walkthrough — building the tree, verifying proofs, querying contract
+state, submitting claims with error handling, and the Freighter wallet flow —
+see [docs/sdk-quickstart.md](docs/sdk-quickstart.md).
+
 ```ts
 import { buildMerkleTree, createAirdropClient, NETWORKS } from '@soroban-merkle-airdrop/sdk';
 
 // Build a Merkle tree from your airdrop list
-const { root, proofs } = buildMerkleTree([
+// contractId is the deployed airdrop contract address (C...).
+const { root, proofs } = buildMerkleTree("CCONTRACT...", [
   { address: "GABC...", amount: 1000n },
   { address: "GDEF...", amount: 500n },
 ]);
@@ -141,7 +174,8 @@ echo "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN,1000
 GAYOLLLUIZE4DZMBB2ZBKGBUBZLIOYU6XFLW37GBP2VZD3ABNXCW4BVA,500" > airdrop.csv
 
 cd cli && pnpm install && pnpm build
-pnpm start generate --input ../airdrop.csv --output ../merkle-tree.json
+pnpm start generate --input ../airdrop.csv --output ../merkle-tree.json \
+  --contract-id <CONTRACT_ID>
 # → Merkle root: 0xabc123...
 ```
 
@@ -183,40 +217,140 @@ cd web && pnpm install && pnpm dev
 merkle-airdrop <command> [options]
 
 Commands:
-  generate   Build Merkle tree from CSV → JSON (run off-chain by organiser)
-  claim      Submit claim transaction for an address
-  status     Query on-chain contract status
-  deploy     Deployment guide (uses Stellar CLI)
+  generate     Build Merkle tree from CSV → JSON (run off-chain by organiser)
+  claim        Submit claim transaction for an address
+  status       Query on-chain contract status
+  deploy       Deployment guide (uses Stellar CLI)
+  update-root  Rotate the on-chain Merkle root to a new distribution tree (admin only)
 
 Global options:
   -n, --network <network>      testnet | mainnet  [default: testnet]
   --contract-id <id>           Airdrop contract address
+  --rpc-url <url>              Override the Soroban RPC endpoint
 ```
+
+### update-root
+
+Rotate the distribution tree for a live airdrop. Only the contract admin may call this.
+
+```
+merkle-airdrop update-root \
+  --tree <new-merkle-tree.json> \
+  --admin-key <S...> \
+  --network testnet \
+  --contract-id <C...>
+```
+
+| Option | Description |
+| --- | --- |
+| `-t, --tree <file>` | New Merkle tree JSON (output of `generate`) |
+| `-k, --admin-key <key>` | Admin secret key (or set `STELLAR_SECRET_KEY`) |
 
 ## How the Merkle Proof Works
 
-**Leaf hash:** `SHA-256( SHA-256(address_as_utf8_strkey_bytes) ++ amount_big_endian[16] )`
+**Leaf hash:** `SHA-256( SHA-256(contract_strkey_utf8_bytes) ++ SHA-256(address_strkey_utf8_bytes) ++ amount_big_endian[16] )`
 
-The address is first hashed as the UTF-8 bytes of its Stellar strkey string
-(e.g. `GABC...` for accounts, `CABC...` for contracts) to produce a stable
-32-byte value. That hash is then concatenated with the 16-byte big-endian
-encoding of the amount and SHA-256'd again to produce the leaf. The double-hash
-is necessary because Soroban's `Address` type does not expose the raw public-key
-bytes directly in contract code — hashing the strkey string is the stable,
-canonical substitute used by both the Rust contract and the TypeScript SDK.
+The contract address is SHA-256 hashed from its Stellar strkey string (`C...`) and
+prepended to the leaf pre-image as a **domain separator**. This prevents a valid
+proof from one contract deployment being replayed against a second deployment that
+uses the same Merkle root (see [docs/replay-attack-analysis.md](docs/replay-attack-analysis.md)).
+
+The claimant address is then SHA-256 hashed from its Stellar strkey string
+(e.g. `GABC...` for accounts, `CABC...` for contracts). Both hashes are concatenated
+with the 16-byte big-endian encoding of the amount and SHA-256'd again to produce
+the leaf. The double-hash is necessary because Soroban's `Address` type does not
+expose the raw public-key bytes directly in contract code.
 
 **Node hash:** `SHA-256(min(left, right) ++ max(left, right))` — sorted so the tree is position-independent.
 
 This means:
 - The same distribution produces the same root regardless of list order
 - Proofs are compact: O(log n) hashes for n recipients
+- A proof is cryptographically bound to the specific contract it was built for
 - The TypeScript builder and Rust verifier use identical algorithms
 
+### Who pays the gas: `claim` vs `claim_for`
+
+The contract exposes two claim entry points that use the same proof but differ in
+who signs and pays fees:
+
+| Function | Signer | Fee payer | Typical use case |
+|---|---|---|---|
+| `claim(claimant, amount, proof)` | the claimant | the claimant | normal case — the claimant has XLM and claims directly |
+| `claim_for(claimant, amount, proof)` | *(none required)* | **any third party** | operator / relayer / sponsor pays fees on the claimant's behalf |
+
+`claim_for` deliberately **omits `claimant.require_auth()`** — the Merkle proof is
+the sole authorisation. An operator cannot redirect tokens to themselves by
+substituting a different address, because the leaf hash binds the `(claimant,
+amount)` pair to the on-chain root; tokens are always sent to the `claimant`
+argument, never to the transaction submitter.
+
+Use `claim_for` when:
+
+- the claimant does not yet hold enough XLM to pay the Soroban fee,
+- an event organiser wants to sponsor fees for all participants,
+- a relayer batches claims on behalf of many users.
+
+Keep `claim` for the common case where the claimant wallet can pay its own fees.
+
+See [`contracts/airdrop/src/lib.rs`](contracts/airdrop/src/lib.rs) (`claim_for`)
+and the [FAQ entry on operator-pays](docs/faq.md#can-someone-else-pay-the-gas-for-my-claim)
+for the full rationale.
+
 ## Contributing
+
+See the [Integration Guide](docs/integration-guide.md) if you are building a dApp that calls this contract.
 
 See [docs/contributing.md](docs/contributing.md).
 
 Please read our [Code of Conduct](CODE_OF_CONDUCT.md) before participating.
+
+## Troubleshooting
+
+### `error[E0463]: can't find crate for 'wasm32v1-none'`
+
+The `wasm32v1-none` Rust target is not installed. Add it with:
+
+```bash
+rustup target add wasm32v1-none
+```
+
+### `ERR_PNPM_WORKSPACE_PKG_NOT_FOUND`
+
+pnpm cannot resolve workspace packages when run from a subdirectory. Run the install from the workspace root instead:
+
+```bash
+# from the repo root, not from cli/ or sdk/
+pnpm install
+```
+
+### `stellar: command not found`
+
+The Stellar CLI is not on your `PATH`. Install it by following the [Stellar CLI installation guide](https://developers.stellar.org/docs/tools/cli).
+
+### `pnpm: command not found`
+
+pnpm is not installed. Install it globally via npm:
+
+```bash
+npm install -g pnpm
+```
+
+### TypeScript `Module not found: Can't resolve '@soroban-merkle-airdrop/sdk'`
+
+The SDK package has not been built yet, so its `dist/` output is missing. Build it first:
+
+```bash
+cd sdk && pnpm build
+```
+
+### `AIRDROP_CONTRACT_ID is not set`
+
+The CLI and scripts require the contract address to be available as an environment variable. Set it before running the command:
+
+```bash
+export AIRDROP_CONTRACT_ID=C...
+```
 
 ## License
 
