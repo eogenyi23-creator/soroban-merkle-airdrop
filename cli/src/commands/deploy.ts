@@ -33,6 +33,7 @@ import {
   Address,
   Contract,
 } from "@stellar/stellar-sdk";
+import { validateSecretKey } from "../errors.js";
 
 // ─── RPC preset URLs ─────────────────────────────────────────────────────────
 
@@ -83,6 +84,9 @@ export async function programmaticDeploy(opts: DeployOptions): Promise<DeployRes
 
   if (!rpcUrl) throw new Error(`Unknown network: ${network}. Use testnet or mainnet.`);
   if (!networkPassphrase) throw new Error(`No passphrase for network: ${network}`);
+
+  // Validate secret key format before making any network calls.
+  validateSecretKey(secretKey, "deploy");
 
   const keypair = Keypair.fromSecret(secretKey);
   const server = new StellarRpc.Server(rpcUrl, { allowHttp: false });

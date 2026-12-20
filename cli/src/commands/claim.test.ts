@@ -6,7 +6,7 @@
  */
 
 import { describe, it, expect } from "vitest";
-import { translateContractError } from "../errors.js";
+import { translateContractError, validateSecretKey } from "../errors.js";
 
 describe("translateContractError", () => {
   // ── AlreadyClaimed ──────────────────────────────────────────────────────
@@ -79,5 +79,61 @@ describe("translateContractError", () => {
   it("returns raw message for unrelated error text", () => {
     const raw = "TypeError: Cannot read properties of undefined";
     expect(translateContractError(raw)).toBe(raw);
+  });
+});
+
+// ─── Issue #512: validateSecretKey ───────────────────────────────────────────
+
+// A real valid Stellar testnet secret key (public key-pair used in tests).
+// Generated offline — does not hold real funds.
+const VALID_SECRET_KEY = "SDFX3HR54FKWVRC3L4DQBC4SQLVXHXNCJOXQAROW5BIQHBVU6CQVHYTS";
+
+describe("validateSecretKey", () => {
+  // ── Valid key ────────────────────────────────────────────────────────────
+
+  it("returns the key unchanged when it is a valid Ed25519 secret seed", () => {
+    expect(validateSecretKey(VALID_SECRET_KEY, "claim")).toBe(VALID_SECRET_KEY);
+  });
+
+  // ── Missing key ──────────────────────────────────────────────────────────
+
+  it("throws when key is undefined", () => {
+    expect(() => validateSecretKey(undefined, "claim")).toThrow(
+      "claim: secret key is required"
+    );
+  });
+
+  it("throws when key is an empty string", () => {
+    expect(() => validateSecretKey("", "claim")).toThrow(
+      "claim: secret key is required"
+    );
+  });
+
+  // ── Invalid format ───────────────────────────────────────────────────────
+
+  it("throws a user-friendly message when key starts with wrong letter", () => {
+    expect(() => validateSecretKey("GCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC", "claim")).toThrow(
+      /invalid Stellar secret key/i
+    );
+  });
+
+  it("throws when key is too short", () => {
+    expect(() => validateSecretKey("SABC123", "deploy")).toThrow(
+      /invalid Stellar secret key/i
+    );
+  });
+
+  it("throws when key is not a valid strkey (random junk)", () => {
+    expect(() => validateSecretKey("not-a-stellar-key-at-all", "deploy")).toThrow(
+      /invalid Stellar secret key/i
+    );
+  });
+
+  it("includes the context name in the error message", () => {
+    expect(() => validateSecretKey("bad-key", "reclaim")).toThrow(/reclaim:/);
+  });
+
+  it("works for context 'deploy'", () => {
+    expect(() => validateSecretKey(undefined, "deploy")).toThrow("deploy: secret key is required");
   });
 });

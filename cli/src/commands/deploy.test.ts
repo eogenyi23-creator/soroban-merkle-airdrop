@@ -152,12 +152,15 @@ async function makeDeployXdrResult() {
 
 // ─── Test helpers ─────────────────────────────────────────────────────────────
 
+// A real valid Stellar testnet secret seed (no real funds — test-only).
+const VALID_SECRET_KEY = "SDFX3HR54FKWVRC3L4DQBC4SQLVXHXNCJOXQAROW5BIQHBVU6CQVHYTS";
+
 const BASE_OPTS: DeployOptions = {
   wasm: "contract.wasm",
   token: "CTOKEN123",
   tree: "merkle-tree.json",
   expiration: "9999999999",
-  secretKey: "STEST123SECRETKEY",
+  secretKey: VALID_SECRET_KEY,
   network: "testnet",
 };
 
@@ -333,5 +336,40 @@ describe("programmaticDeploy (Issue #69)", () => {
     await vi.runAllTimersAsync();
 
     await expect(deployPromise).rejects.toThrow(/missing 'totalAmount'/);
+  });
+
+  // ── Issue #512: validateSecretKey in deploy context ───────────────────────
+
+  it("throws a user-friendly error when secret key is undefined", async () => {
+    const deployPromise = programmaticDeploy({ ...BASE_OPTS, secretKey: undefined as unknown as string });
+    await vi.runAllTimersAsync();
+
+    await expect(deployPromise).rejects.toThrow("deploy: secret key is required");
+  });
+
+  it("throws a user-friendly error when secret key is an invalid strkey", async () => {
+    const deployPromise = programmaticDeploy({ ...BASE_OPTS, secretKey: "SINVALIDKEY" });
+    await vi.runAllTimersAsync();
+
+    await expect(deployPromise).rejects.toThrow(/deploy: invalid Stellar secret key/);
+  });
+
+  it("throws a user-friendly error when secret key starts with wrong letter", async () => {
+    const deployPromise = programmaticDeploy({
+      ...BASE_OPTS,
+      secretKey: "GCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+    });
+    await vi.runAllTimersAsync();
+
+    await expect(deployPromise).rejects.toThrow(/deploy: invalid Stellar secret key/);
+  });
+
+  it("proceeds past key validation with a valid secret key", async () => {
+    // The deploy will fail downstream (mock XDR), but it must not throw the
+    // validation error — confirming validateSecretKey accepted the key.
+    const deployPromise = programmaticDeploy(BASE_OPTS);
+    await vi.runAllTimersAsync();
+
+    await expect(deployPromise).resolves.toBeDefined();
   });
 });

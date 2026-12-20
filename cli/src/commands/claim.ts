@@ -11,7 +11,7 @@ import { resolve } from "path";
 import chalk from "chalk";
 import ora from "ora";
 import { createAirdropClient, verifyProof, NETWORKS } from "@soroban-merkle-airdrop/sdk";
-import { translateContractError } from "../errors.js";
+import { translateContractError, validateSecretKey } from "../errors.js";
 
 export const claimCommand = new Command("claim")
   .description("Claim tokens from the airdrop")
@@ -30,6 +30,14 @@ export const claimCommand = new Command("claim")
     }
     if (!secretKey) {
       console.error(chalk.red("Error: --secret-key or STELLAR_SECRET_KEY required"));
+      process.exit(1);
+    }
+
+    // Validate secret key format before attempting any RPC calls.
+    try {
+      validateSecretKey(secretKey, "claim");
+    } catch (err) {
+      console.error(chalk.red(`Error: ${(err as Error).message}`));
       process.exit(1);
     }
 
