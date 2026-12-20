@@ -1,24 +1,34 @@
-# Contract ABI Reference
+# soroban-merkle-airdrop — Contract ABI
 
-Complete function reference for the `soroban-merkle-airdrop` contract.  
-Source of truth: `contracts/airdrop/src/lib.rs` and `contracts/airdrop/src/types.rs`.
+> **Version:** 0.1.0  
+> **Source:** [`contracts/airdrop/src/lib.rs`](../contracts/airdrop/src/lib.rs)  
+> **Machine-readable spec:** [`docs/contract-spec.json`](./contract-spec.json)
+
+This document describes all public functions, their parameter types, return types,
+events, error codes, and storage layout for the `soroban-merkle-airdrop` Soroban
+smart contract.
 
 ---
 
-## Error Codes
+## Table of Contents
 
-All mutating functions return `Result<_, AirdropError>`. The numeric codes below
-are what Soroban surfaces in simulation errors as `Error(Contract, #N)`.
-
-| Code | Name               | Description                                              |
-|------|--------------------|----------------------------------------------------------|
-| 1    | `AlreadyInitialized` | `initialize` called on an already-initialised contract. |
-| 2    | `AlreadyClaimed`   | The claimant has already claimed their allocation.       |
-| 3    | `InvalidProof`     | The Merkle proof does not verify against the stored root.|
-| 4    | `NotActive`        | The airdrop is currently paused.                         |
-| 5    | `NotInitialized`   | A function requiring prior init was called too early.    |
-| 6    | `ZeroAmount`       | A zero or negative token amount was supplied.            |
-| 7    | `NotYetExpired`    | `reclaim` called before the expiration timestamp.        |
+- [Functions](#functions)
+  - [initialize](#initialize)
+  - [claim](#claim)
+  - [set\_active](#set_active)
+  - [reclaim](#reclaim)
+  - [merkle\_root](#merkle_root)
+  - [is\_claimed](#is_claimed)
+  - [is\_active](#is_active)
+  - [token](#token)
+  - [admin](#admin)
+  - [total\_deposited](#total_deposited)
+  - [expiration](#expiration)
+- [Events](#events)
+- [Error Codes](#error-codes)
+- [Storage Layout](#storage-layout)
+- [Hashing Algorithms](#hashing-algorithms)
+- [Keeping This Document Up To Date](#keeping-this-document-up-to-date)
 
 ---
 
@@ -26,529 +36,279 @@ are what Soroban surfaces in simulation errors as `Error(Contract, #N)`.
 
 ### `initialize`
 
-Initialise the airdrop. Must be called once before any claims. Transfers
-`total_amount` tokens from the admin into the contract.
+Initialise the airdrop. Must be called **once** before any claims. The caller
+deposits `total_amount` tokens from the SEP-41 token contract into this contract.
 
-```rust
-pub fn initialize(
-    env: Env,
-    admin: Address,
-    token: Address,
-    merkle_root: BytesN<32>,
-    total_amount: i128,
-    expiration: u64,
-) -> Result<(), AirdropError>
+**Authorization:** `admin` must sign (via `require_auth`).
+
+| Parameter      | Type          | Description                                                                 |
+| -------------- | ------------- | --------------------------------------------------------------------------- |
+| `admin`        | `Address`     | Controls the airdrop; may pause or reclaim unclaimed tokens.                |
+| `token`        | `Address`     | SEP-41 token contract address to distribute.                                |
+| `merkle_root`  | `BytesN<32>`  | 32-byte Merkle root of the `(address, amount)` distribution tree.           |
+| `total_amount` | `i128`        | Total tokens to distribute; transferred from `admin` into the contract.     |
+| `expiration`   | `u64`         | Unix timestamp (seconds) after which `reclaim()` is permitted.              |
+
+**Returns:** `Result<(), AirdropError>`
+
+**Emits:**
+```
+topic: (Symbol("init"), Address(admin))
+data:  (BytesN<32>(merkle_root), i128(total_amount))
 ```
 
-**Parameters**
-
-| Name           | Type          | Description                                                        |
-|----------------|---------------|--------------------------------------------------------------------|
-| `admin`        | `Address`     | Controls pause/reclaim. Must sign the transaction.                 |
-| `token`        | `Address`     | SEP-41 token contract to distribute.                               |
-| `merkle_root`  | `BytesN<32>`  | 32-byte Merkle root of the `(address, amount)` tree.               |
-| `total_amount` | `i128`        | Total tokens to distribute; transferred from admin on this call.   |
-| `expiration`   | `u64`         | Unix timestamp (seconds) after which `reclaim()` is permitted.     |
-
-**Returns** `Ok(())` on success.
-
-**Events emitted**
-
-| Topic                  | Data                             |
-|------------------------|----------------------------------|
-| `("init", admin)`      | `(merkle_root, total_amount)`    |
-
-**Errors**
-
-| Code | Condition                                      |
-|------|------------------------------------------------|
-| 1    | `AlreadyInitialized` — contract already set up.|
-| 6    | `ZeroAmount` — `total_amount ≤ 0`.             |
+**Errors:** `AlreadyInitialized` (1), `ZeroAmount` (6), `ExpirationInPast` (8), `InvalidToken` (9)
 
 ---
 
 ### `claim`
 
-Claim tokens from the airdrop. The claimant proves their inclusion in the
-distribution tree via a Merkle proof. Tokens are transferred immediately on
-success.
+Claim tokens from the airdrop. The claimant supplies their allocated `amount`
+and a Merkle `proof` demonstrating inclusion in the distribution tree. Tokens
+are transferred immediately on success.
 
-```rust
-pub fn claim(
-    env: Env,
-    claimant: Address,
-    amount: i128,
-    proof: Vec<BytesN<32>>,
-) -> Result<(), AirdropError>
+**Authorization:** `claimant` must sign (via `require_auth`).
+
+| Parameter | Type               | Description                                                   |
+| --------- | ------------------ | ------------------------------------------------------------- |
+| `claimant` | `Address`         | Address claiming tokens; must sign the transaction.           |
+| `amount`   | `i128`            | Token amount allocated to this claimant.                      |
+| `proof`    | `Vec<BytesN<32>>` | Ordered list of sibling hashes from leaf to root.             |
+
+**Returns:** `Result<(), AirdropError>`
+
+**Emits:**
+```
+topic: (Symbol("claimed"), Address(claimant))
+data:  i128(amount)
 ```
 
-**Parameters**
-
-| Name       | Type               | Description                                              |
-|------------|--------------------|----------------------------------------------------------|
-| `claimant` | `Address`          | Address claiming tokens. Must sign the transaction.      |
-| `amount`   | `i128`             | Token amount allocated to this claimant in the tree.     |
-| `proof`    | `Vec<BytesN<32>>`  | Ordered sibling hashes from leaf to root.                |
-
-**Returns** `Ok(())` on success.
-
-**Events emitted**
-
-| Topic                   | Data     |
-|-------------------------|----------|
-| `("claimed", claimant)` | `amount` |
-
-**Errors**
-
-| Code | Condition                        |
-|------|----------------------------------|
-| 2    | `AlreadyClaimed`                 |
-| 3    | `InvalidProof`                   |
-| 4    | `NotActive` — airdrop is paused. |
-| 5    | `NotInitialized`                 |
-| 6    | `ZeroAmount` — `amount ≤ 0`.     |
-
----
-
-### `batch_claim`
-
-Claim on behalf of several recipients in a single transaction. `entries` and
-`proofs` are parallel vectors: `proofs[i]` proves the inclusion of `entries[i]`.
-
-The batch is **all-or-nothing**: the first failing entry rolls back every claim
-in the batch, so a partially-paid batch cannot occur. Each claimant must
-authorise the call, exactly as with `claim`. An empty batch is a no-op.
-
-```rust
-pub fn batch_claim(
-    env: Env,
-    entries: Vec<AirdropEntry>,
-    proofs: Vec<Vec<BytesN<32>>>,
-) -> Result<(), AirdropError>
-```
-
-**Parameters**
-
-| Name      | Type                       | Description                                                   |
-|-----------|----------------------------|---------------------------------------------------------------|
-| `entries` | `Vec<AirdropEntry>`        | Parallel list of `{ claimant: Address, amount: i128 }` pairs. |
-| `proofs`  | `Vec<Vec<BytesN<32>>>`     | Proof for each entry; `proofs[i]` belongs to `entries[i]`.    |
-
-The `AirdropEntry` struct:
-
-```rust
-pub struct AirdropEntry {
-    pub claimant: Address,  // address receiving tokens
-    pub amount: i128,       // allocated token amount
-}
-```
-
-**Returns** `Ok(())` on success.
-
-**Events emitted**
-
-One event per successfully processed entry (same shape as `claim`):
-
-| Topic                   | Data     |
-|-------------------------|----------|
-| `("claimed", claimant)` | `amount` |
-
-**Errors**
-
-| Code | Condition                                               |
-|------|---------------------------------------------------------|
-| 3    | `InvalidProof` — vectors have different lengths, or a   |
-|      | proof does not verify for its entry.                    |
-| 2    | `AlreadyClaimed` — an entry's address has already claimed. |
-| 4    | `NotActive` — airdrop is paused.                        |
-| 5    | `NotInitialized`                                        |
-| 6    | `ZeroAmount` — an entry's amount is ≤ 0.                |
-
----
-
-### `claim_for`
-
-> **Note:** `claim_for` is defined in the issue specification as a planned
-> function. It is not yet present in `contracts/airdrop/src/lib.rs`. This
-> section documents the intended interface for when it is implemented.
-
-Claim on behalf of a single recipient without requiring that recipient's
-signature (gasless claim, sponsored by a third-party caller). Useful for
-onboarding flows where a relayer pays fees.
-
-```rust
-pub fn claim_for(
-    env: Env,
-    caller: Address,
-    claimant: Address,
-    amount: i128,
-    proof: Vec<BytesN<32>>,
-) -> Result<(), AirdropError>
-```
-
-**Parameters**
-
-| Name       | Type               | Description                                              |
-|------------|--------------------|----------------------------------------------------------|
-| `caller`   | `Address`          | Transaction sponsor who pays the fee. Must sign.         |
-| `claimant` | `Address`          | Recipient of the tokens (does not need to sign).         |
-| `amount`   | `i128`             | Allocated token amount.                                  |
-| `proof`    | `Vec<BytesN<32>>`  | Ordered sibling hashes from leaf to root.                |
-
-**Returns** `Ok(())` on success.
-
-**Events emitted**
-
-| Topic                   | Data     |
-|-------------------------|----------|
-| `("claimed", claimant)` | `amount` |
-
-**Errors**
-
-Same error codes as `claim` (codes 2, 3, 4, 5, 6).
+**Errors:** `NotActive` (4), `NotInitialized` (5), `ZeroAmount` (6), `AlreadyClaimed` (2), `InvalidProof` (3)
 
 ---
 
 ### `set_active`
 
-Pause or unpause the airdrop. Admin-only. While paused, all `claim` and
-`batch_claim` calls fail with `NotActive`.
+Pause or unpause the airdrop. Only the admin can call this.
 
-```rust
-pub fn set_active(env: Env, active: bool) -> Result<(), AirdropError>
-```
+**Authorization:** stored `admin` must sign.
 
-**Parameters**
+| Parameter | Type   | Description                                |
+| --------- | ------ | ------------------------------------------ |
+| `active`  | `bool` | `true` to activate, `false` to pause.     |
 
-| Name     | Type   | Description                   |
-|----------|--------|-------------------------------|
-| `active` | `bool` | `true` to resume, `false` to pause. |
+**Returns:** `Result<(), AirdropError>`
 
-**Returns** `Ok(())` on success.
-
-**Events emitted**
-
-| Topic               | Data     |
-|---------------------|----------|
-| `("paused", admin)` | `active` |
-
-**Errors**
-
-| Code | Condition        |
-|------|------------------|
-| 5    | `NotInitialized` |
-
----
-
-### `transfer_admin`
-
-Transfer admin ownership to a new address. The current admin must authorise
-this call. After transfer the new admin controls `set_active`, `reclaim`, and
-future `transfer_admin` calls.
-
-```rust
-pub fn transfer_admin(env: Env, new_admin: Address) -> Result<(), AirdropError>
-```
-
-**Parameters**
-
-| Name        | Type      | Description                        |
-|-------------|-----------|------------------------------------|
-| `new_admin` | `Address` | Address that will become the admin.|
-
-**Returns** `Ok(())` on success.
-
-**Events emitted**
-
-| Topic                       | Data        |
-|-----------------------------|-------------|
-| `("adm_xfer", old_admin)`   | `new_admin` |
-
-**Errors**
-
-| Code | Condition        |
-|------|------------------|
-| 5    | `NotInitialized` |
+**Errors:** `NotInitialized` (5)
 
 ---
 
 ### `reclaim`
 
-Recover unclaimed tokens after the airdrop expires. Admin-only. Transfers
-the contract's entire remaining token balance back to the admin.
+Reclaim unclaimed tokens after the airdrop expires. Admin only.  
+Can only be called once `env.ledger().timestamp() >= expiration`.
+Transfers the contract's remaining token balance back to the admin.
 
-```rust
-pub fn reclaim(env: Env) -> Result<i128, AirdropError>
+**Authorization:** stored `admin` must sign.
+
+| Parameter | Type | Description |
+| --------- | ---- | ----------- |
+| _(none)_  | —    | —           |
+
+**Returns:** `Result<i128, AirdropError>` — the amount reclaimed.
+
+**Emits:**
+```
+topic: (Symbol("reclaimed"), Address(admin))
+data:  i128(balance)
 ```
 
-**Parameters** None (admin address is read from storage).
-
-**Returns** The token amount transferred back to the admin.
-
-**Events emitted**
-
-| Topic                 | Data      |
-|-----------------------|-----------|
-| `("reclaimed", admin)` | `balance` |
-
-**Errors**
-
-| Code | Condition                                                  |
-|------|------------------------------------------------------------|
-| 5    | `NotInitialized`                                           |
-| 7    | `NotYetExpired` — ledger timestamp is before `expiration`. |
+**Errors:** `NotInitialized` (5), `NotYetExpired` (7)
 
 ---
-
-### `update_merkle_root`
-
-> **Note:** `update_merkle_root` is defined in the issue specification as a
-> planned function. It is not yet present in `contracts/airdrop/src/lib.rs`.
-> This section documents the intended interface for when it is implemented.
-
-Replace the stored Merkle root with a new one. Admin-only. Use this to extend
-an airdrop with additional recipients without redeploying the contract.
-
-```rust
-pub fn update_merkle_root(
-    env: Env,
-    new_root: BytesN<32>,
-) -> Result<(), AirdropError>
-```
-
-**Parameters**
-
-| Name       | Type         | Description              |
-|------------|--------------|--------------------------|
-| `new_root` | `BytesN<32>` | New 32-byte Merkle root. |
-
-**Returns** `Ok(())` on success.
-
-**Events emitted**
-
-| Topic                   | Data       |
-|-------------------------|------------|
-| `("root_upd", admin)`   | `new_root` |
-
-**Errors**
-
-| Code | Condition        |
-|------|------------------|
-| 5    | `NotInitialized` |
-
----
-
-### `upgrade`
-
-> **Note:** `upgrade` is defined in the issue specification as a planned
-> function. It is not yet present in `contracts/airdrop/src/lib.rs`. This
-> section documents the intended interface for when it is implemented.
-
-Upgrade the contract WASM to a new version. Admin-only. Uses Soroban's
-built-in `update_current_contract_wasm` host function.
-
-```rust
-pub fn upgrade(env: Env, new_wasm_hash: BytesN<32>) -> Result<(), AirdropError>
-```
-
-**Parameters**
-
-| Name            | Type         | Description                                             |
-|-----------------|--------------|---------------------------------------------------------|
-| `new_wasm_hash` | `BytesN<32>` | SHA-256 hash of the new WASM uploaded to Soroban.       |
-
-**Returns** `Ok(())` on success.
-
-**Events emitted** None (the host-level contract update is itself observable).
-
-**Errors**
-
-| Code | Condition        |
-|------|------------------|
-| 5    | `NotInitialized` |
-
----
-
-### `restore`
-
-Restore the contract instance from archival. Soroban's state-archival
-mechanism can archive instance storage once its TTL reaches zero. This
-function lets **anyone** pay to restore the contract by extending instance TTL
-back to `~2 years` worth of ledgers — no admin authentication required.
-
-```rust
-pub fn restore(env: Env)
-```
-
-**Parameters** None.
-
-**Returns** Nothing (`()`).
-
-**Events emitted** None.
-
-**Errors** None — always succeeds if the contract is accessible.
-
----
-
-### `contract_info`
-
-> **Note:** `contract_info` is defined in the issue specification as a planned
-> function. It is not yet present in `contracts/airdrop/src/lib.rs`. This
-> section documents the intended interface for when it is implemented.
-
-Return all instance-level contract state in one call. Clients use this to
-reduce the number of RPC round-trips on page load instead of calling
-`is_active`, `merkle_root`, `total_deposited`, `expiration`, etc. separately.
-
-```rust
-pub fn contract_info(env: Env) -> ContractInfo
-```
-
-**Parameters** None.
-
-**Returns** A `ContractInfo` struct:
-
-```rust
-pub struct ContractInfo {
-    pub admin: Address,
-    pub token: Address,
-    pub merkle_root: BytesN<32>,
-    pub total_deposited: i128,
-    pub total_claimed: i128,
-    pub active: bool,
-    pub expiration: u64,
-}
-```
-
-| Field             | Type         | Description                                          |
-|-------------------|--------------|------------------------------------------------------|
-| `admin`           | `Address`    | Current admin address.                               |
-| `token`           | `Address`    | SEP-41 token contract being distributed.             |
-| `merkle_root`     | `BytesN<32>` | 32-byte Merkle root of the distribution tree.        |
-| `total_deposited` | `i128`       | Total tokens deposited at initialisation.            |
-| `total_claimed`   | `i128`       | Running total of tokens claimed so far.              |
-| `active`          | `bool`       | Whether the airdrop is currently accepting claims.   |
-| `expiration`      | `u64`        | Unix timestamp (seconds) after which reclaim is allowed. |
-
-**Events emitted** None — read-only query.
-
-**Errors** None — returns default/zero values if the contract is uninitialised.
-
----
-
-### `claimed_count`
-
-> **Note:** `claimed_count` is defined in the issue specification as a planned
-> function. It is not yet present in `contracts/airdrop/src/lib.rs`. This
-> section documents the intended interface for when it is implemented.
-
-Return the number of distinct addresses that have claimed so far.
-
-```rust
-pub fn claimed_count(env: Env) -> u32
-```
-
-**Parameters** None.
-
-**Returns** `u32` — number of addresses that have successfully claimed.
-
-**Events emitted** None — read-only query.
-
-**Errors** None.
-
----
-
-### `total_claimed`
-
-> **Note:** `total_claimed` is defined in the issue specification as a planned
-> function. It is not yet present in `contracts/airdrop/src/lib.rs`. This
-> section documents the intended interface for when it is implemented.
-
-Return the cumulative token amount that has been claimed across all claimants.
-
-```rust
-pub fn total_claimed(env: Env) -> i128
-```
-
-**Parameters** None.
-
-**Returns** `i128` — total tokens claimed so far; `0` if none have been claimed.
-
-**Events emitted** None — read-only query.
-
-**Errors** None.
-
----
-
-## Existing Query Functions
-
-These functions are present in the current contract implementation.
 
 ### `merkle_root`
 
-```rust
-pub fn merkle_root(env: Env) -> Option<BytesN<32>>
-```
+Return the Merkle root stored in this contract.
 
-Returns the 32-byte Merkle root, or `None` if the contract has not been
-initialised. Also extends instance storage TTL.
+| Parameter | Type | Description |
+| --------- | ---- | ----------- |
+| _(none)_  | —    | —           |
+
+**Returns:** `Option<BytesN<32>>` — the 32-byte root, or `None` if not initialised.
 
 ---
 
 ### `is_claimed`
 
-```rust
-pub fn is_claimed(env: Env, claimant: Address) -> bool
-```
+Return `true` if the given claimant has already claimed.
 
-Returns `true` if `claimant` has already claimed. Also extends instance TTL.
+| Parameter  | Type      | Description          |
+| ---------- | --------- | -------------------- |
+| `claimant` | `Address` | Address to check.    |
+
+**Returns:** `bool`
 
 ---
 
 ### `is_active`
 
-```rust
-pub fn is_active(env: Env) -> bool
-```
+Return whether the airdrop is currently active.
 
-Returns `true` if the airdrop is currently accepting claims.
+| Parameter | Type | Description |
+| --------- | ---- | ----------- |
+| _(none)_  | —    | —           |
+
+**Returns:** `bool` — `true` if active, `false` if paused or uninitialised.
 
 ---
 
 ### `token`
 
-```rust
-pub fn token(env: Env) -> Option<Address>
-```
+Return the SEP-41 token contract address being distributed.
 
-Returns the SEP-41 token contract address.
+| Parameter | Type | Description |
+| --------- | ---- | ----------- |
+| _(none)_  | —    | —           |
+
+**Returns:** `Option<Address>`
 
 ---
 
 ### `admin`
 
-```rust
-pub fn admin(env: Env) -> Option<Address>
-```
+Return the admin address.
 
-Returns the current admin address.
+| Parameter | Type | Description |
+| --------- | ---- | ----------- |
+| _(none)_  | —    | —           |
+
+**Returns:** `Option<Address>`
 
 ---
 
 ### `total_deposited`
 
-```rust
-pub fn total_deposited(env: Env) -> i128
-```
+Return total tokens deposited at initialisation.
 
-Returns the total token amount deposited at initialisation.
+| Parameter | Type | Description |
+| --------- | ---- | ----------- |
+| _(none)_  | —    | —           |
+
+**Returns:** `i128` — `0` if not yet initialised.
 
 ---
 
 ### `expiration`
 
-```rust
-pub fn expiration(env: Env) -> Option<u64>
+Return the expiration timestamp (unix seconds) after which `reclaim` is allowed.
+
+| Parameter | Type | Description |
+| --------- | ---- | ----------- |
+| _(none)_  | —    | —           |
+
+**Returns:** `Option<u64>`
+
+---
+
+## Events
+
+All events emitted by the contract follow the Soroban event format:
+`(topics_tuple, data_val)`. Topics are encoded as a Soroban `Vec<Val>`.
+
+| Function      | Topic                                        | Data                                    |
+| ------------- | -------------------------------------------- | --------------------------------------- |
+| `initialize`  | `(Symbol("init"), Address(admin))`           | `(BytesN<32>(merkle_root), i128(total_amount))` |
+| `claim`       | `(Symbol("claimed"), Address(claimant))`     | `i128(amount)`                          |
+| `reclaim`     | `(Symbol("reclaimed"), Address(admin))`      | `i128(balance)`                         |
+
+---
+
+## Error Codes
+
+Errors are represented as `u32` values in the contract spec XDR.
+
+| Code | Name                | Description                                                                       |
+| ---- | ------------------- | --------------------------------------------------------------------------------- |
+| `1`  | `AlreadyInitialized` | `initialize()` may only be called once.                                          |
+| `2`  | `AlreadyClaimed`    | Each address may only claim once.                                                 |
+| `3`  | `InvalidProof`      | The Merkle proof does not verify against the stored root.                         |
+| `4`  | `NotActive`         | The airdrop has been paused by the admin.                                         |
+| `5`  | `NotInitialized`    | `initialize()` has not been called yet.                                           |
+| `6`  | `ZeroAmount`        | Zero or negative amount supplied to `initialize()` or `claim()`.                  |
+| `7`  | `NotYetExpired`     | `reclaim()` called before the expiration timestamp has been reached.              |
+| `8`  | `ExpirationInPast`  | `initialize()` called with `expiration <= env.ledger().timestamp()`.              |
+| `9`  | `InvalidToken`      | The supplied token address does not implement the SEP-41 interface (`decimals()` call failed). |
+
+---
+
+## Storage Layout
+
+### Instance storage (shared contract state)
+
+| Key              | Type         | Description                                         |
+| ---------------- | ------------ | --------------------------------------------------- |
+| `MerkleRoot`     | `BytesN<32>` | 32-byte Merkle root of the distribution tree.       |
+| `TokenAddress`   | `Address`    | SEP-41 token contract being distributed.            |
+| `Admin`          | `Address`    | Admin address.                                      |
+| `TotalDeposited` | `i128`       | Total tokens deposited at initialisation.           |
+| `Active`         | `bool`       | Whether the airdrop is currently active.            |
+| `Expiration`     | `u64`        | Unix timestamp after which `reclaim()` is allowed.  |
+
+Instance storage TTL: **~2 years** (12,614,400 ledgers).
+
+### Persistent storage (per-claimant)
+
+| Key               | Type   | Description                                              |
+| ----------------- | ------ | -------------------------------------------------------- |
+| `Claimed(Address)` | `bool` | Whether a given address has claimed. One entry per claimant. |
+
+Persistent entry TTL: **~2 years** (12,614,400 ledgers), refreshed on each claim.
+
+---
+
+## Hashing Algorithms
+
+### Leaf hash
+
+```
+leaf = SHA-256(
+  SHA-256(utf8_bytes(strkey_address))   -- 32 bytes
+  ++
+  big_endian_16_bytes(amount)           -- 16 bytes
+)
 ```
 
-Returns the expiration timestamp in Unix seconds, or `None` if not set.
+1. Encode the Stellar address as its strkey UTF-8 string bytes  
+   (e.g. `GABC...` for G-accounts, `CABC...` for contract addresses).
+2. SHA-256 hash those bytes to produce a stable 32-byte address digest.
+3. Encode the token amount as a 16-byte big-endian integer.
+4. Concatenate `(address_digest ++ amount_bytes)` and SHA-256 hash to produce
+   the 32-byte leaf.
+
+The double-hash is necessary because Soroban's `Address` type does not expose
+raw public-key bytes in contract code; hashing the strkey string is the stable
+canonical substitute used by both the Rust contract and the TypeScript SDK.
+
+### Node hash
+
+```
+node = SHA-256(min(left, right) ++ max(left, right))
+```
+
+Children are **sorted by byte value** before hashing, making the tree
+position-independent. The same distribution produces the same root regardless
+of the input list order, and proofs work from any leaf position.
+
+---
+
+## Keeping This Document Up To Date
+
+This file must be updated whenever the contract interface changes:
+
+1. Add, remove, or rename any public function in `contracts/airdrop/src/lib.rs`.
+2. Add, remove, or rename an error variant in `contracts/airdrop/src/types.rs`.
+3. Change a function's parameter types, return type, or event structure.
+
+Update both this file (`docs/contract-abi.md`) and the machine-readable spec
+(`docs/contract-spec.json`) in the same commit as the contract change.
